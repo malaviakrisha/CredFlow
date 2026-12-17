@@ -1,3 +1,4 @@
+import { WorkspaceDialog, WorkspaceHeader, WorkspaceRecords, WorkspaceState } from '@/components/workspace/Workspace'
 import { useEffect, useState, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -12,7 +13,6 @@ import {
   AlertTriangle,
   ExternalLink,
   Eye,
-  X,
 } from 'lucide-react'
 import { documentsApi } from '@/api/documents'
 import { projectsApi } from '@/api/projects'
@@ -27,7 +27,7 @@ const STATUS_CONFIG: Record<
   { label: string; cls: string; icon: React.ElementType }
 > = {
   needs_review: { label: 'Needs Review', cls: 'badge-yellow', icon: Clock },
-  confirmed: { label: 'Confirmed', cls: 'badge-green', icon: CheckCircle2 },
+  confirmed: { label: 'Confirmed', cls: 'badge-positive', icon: CheckCircle2 },
   rejected: { label: 'Rejected', cls: 'badge-red', icon: XCircle },
   processing: { label: 'Processing', cls: 'badge-blue', icon: Loader2 },
   pending: { label: 'Pending', cls: 'badge-slate', icon: Clock },
@@ -166,13 +166,12 @@ function ReviewStudioModal({ docId, onClose }: { docId: string; onClose: () => v
 
   if (!doc) {
     return (
-      <div className="fixed inset-0 bg-black/60 z-50 grid place-items-center p-4">
-        <div className="bg-white rounded-2xl p-8 space-y-4">
-          <p>{isLoading ? 'Loading Review Studio…' : errorText(docError, 'Could not load this document.')}</p>
-          {!isLoading && <button onClick={() => void refetch()} className="btn-secondary">Try again</button>}
-          <button onClick={onClose} className="btn-secondary">Close</button>
-        </div>
-      </div>
+      <WorkspaceDialog title="OCR Review Studio" onClose={onClose} size="small">
+        <div className="p-4"><WorkspaceState kind={isLoading ? 'loading' : 'error'}
+          title={isLoading ? 'Loading Review Studio…' : 'Could not load this document.'}
+          description={!isLoading ? errorText(docError, 'Check your connection and try again.') : undefined}
+          action={!isLoading ? <button type="button" onClick={() => void refetch()} className="btn-secondary">Try again</button> : undefined} /></div>
+      </WorkspaceDialog>
     )
   }
 
@@ -201,22 +200,14 @@ function ReviewStudioModal({ docId, onClose }: { docId: string; onClose: () => v
   )
 
   return (
-    <div className="fixed inset-0 bg-black/60 z-50 grid place-items-center p-2 sm:p-4">
-      <section className="bg-white rounded-2xl shadow-2xl w-full max-w-6xl h-[92vh] flex flex-col overflow-hidden"
-        role="dialog" aria-modal="true" aria-label="OCR Review Studio">
-        <header className="p-4 sm:p-6 border-b flex justify-between items-start">
-          <div>
-            <h2 className="font-bold text-slate-900">OCR Review Studio</h2>
-            <p className="text-xs text-slate-600 break-all">{doc.original_filename} · {formatFileSize(doc.file_size_bytes)}</p>
-            <span className={STATUS_CONFIG[doc.status]?.cls ?? 'badge-slate'}>
-              {STATUS_CONFIG[doc.status]?.label ?? doc.status}
-            </span>
-          </div>
-          <button onClick={onClose} className="btn-ghost" aria-label="Close review"><X className="h-5 w-5" /></button>
-        </header>
-
-        <div className="flex-1 grid md:grid-cols-2 overflow-y-auto md:overflow-hidden">
-          <section className="bg-slate-50 p-4 border-b md:border-r space-y-3 md:overflow-y-auto">
+    <WorkspaceDialog title="OCR Review Studio" onClose={onClose} size="wide" busy={busy}
+      description={doc.original_filename + ' · ' + formatFileSize(doc.file_size_bytes)}>
+      <div className="px-4 sm:px-6 py-3 border-b flex items-center justify-between gap-2">
+        <p className="text-sm workspace-muted">Check the original against the extracted details before confirming.</p>
+        <span className={STATUS_CONFIG[doc.status]?.cls ?? 'badge-slate'}>{STATUS_CONFIG[doc.status]?.label ?? doc.status}</span>
+      </div>
+      <div className="grid lg:grid-cols-2">
+        <section className="workspace-document-preview p-4 sm:p-6 border-b lg:border-b-0 lg:border-r space-y-3">
             <h3 className="font-semibold">Original document</h3>
             {previewSrc ? (
               <>
@@ -259,7 +250,7 @@ function ReviewStudioModal({ docId, onClose }: { docId: string; onClose: () => v
               </>}
             </section>
           ) : canReview ? (
-            <form onSubmit={handleConfirm} className="p-4 sm:p-6 space-y-4 md:overflow-y-auto">
+            <form onSubmit={handleConfirm} className="p-4 sm:p-6 space-y-4 min-w-0">
               {doc.status === 'failed' && <div className="rounded border border-amber-200 bg-amber-50 p-3">
                 <p className="text-sm">OCR could not read this file. Retry or fill in the details yourself.</p>
                 <button type="button" disabled={busy} className="btn-secondary mt-2" onClick={() => retryMutation.mutate()}>
@@ -383,9 +374,8 @@ function ReviewStudioModal({ docId, onClose }: { docId: string; onClose: () => v
               </div>
             </form>
           ) : <p className="p-4">This document is {STATUS_CONFIG[doc.status]?.label?.toLowerCase() ?? doc.status}.</p>}
-        </div>
-      </section>
-    </div>
+      </div>
+    </WorkspaceDialog>
   )
 }
 
@@ -426,19 +416,12 @@ export default function DocumentsPage() {
   }
 
   return (
-    <div className="p-8 space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">OCR Review Studio</h1>
-          <p className="text-slate-500 text-sm mt-1">
-            Automated PDF & receipt text parsing with deterministic human-in-the-loop verification
-          </p>
-        </div>
-      </div>
-
+    <div className="workspace-page">
+      <WorkspaceHeader section="Document workflow" title="OCR Review Studio" icon={FileSearch}
+        description="Turn an invoice or receipt into a record after you check the extracted details."
+        meta={!isLoading && !documentsError ? documents.length + (documents.length === 1 ? ' document' : ' documents') : null} />
       {/* Drag & Drop Upload Zone */}
-      <div
+      <section aria-labelledby="document-upload-heading"
         onDragOver={(e) => {
           e.preventDefault()
           setIsDragging(true)
@@ -449,32 +432,21 @@ export default function DocumentsPage() {
           setIsDragging(false)
           handleFiles(e.dataTransfer.files)
         }}
-        onClick={() => fileInputRef.current?.click()}
-        className={`card p-8 border-2 border-dashed flex flex-col items-center justify-center cursor-pointer transition-all ${
-          isDragging
-            ? 'border-brand-500 bg-brand-50/50'
-            : 'border-slate-300 hover:border-brand-400 bg-white'
-        }`}
+        className="workspace-dropzone" data-dragging={isDragging}
       >
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="application/pdf,image/jpeg,image/png"
-          className="hidden"
-          onChange={(e) => handleFiles(e.target.files)}
-        />
-        <div className="p-3 bg-brand-50 text-brand-600 rounded-full mb-3">
-          <UploadCloud className="h-8 w-8" />
-        </div>
-        <p className="font-semibold text-slate-900 text-base">
-          Drag and drop your financial document here
-        </p>
-        <p className="text-slate-500 text-xs mt-1">
-          Supports PDF, JPEG, PNG up to 10MB • Magic-byte verified & SHA-256 deduplicated
-        </p>
-
+        <input ref={fileInputRef} type="file" accept="application/pdf,image/jpeg,image/png"
+          aria-label="Choose a financial document" className="hidden"
+          onChange={(e) => handleFiles(e.target.files)} />
+        <div className="workspace-state-icon"><UploadCloud size={24} aria-hidden="true" /></div>
+        <h2 id="document-upload-heading">Upload a financial document</h2>
+        <p>Drag it here, or choose a PDF, JPEG or PNG file up to 10 MB.</p>
+        <button type="button" onClick={() => fileInputRef.current?.click()}
+          className="btn-primary mt-2 min-h-11" disabled={uploadMutation.isPending}>
+          <UploadCloud size={16} aria-hidden="true" /> Choose document
+        </button>
         {uploadProgress !== null && (
-          <div className="w-full max-w-xs mt-4">
+          <div className="w-full max-w-xs mt-4" role="progressbar" aria-label="Document upload progress"
+            aria-valuenow={uploadProgress} aria-valuemin={0} aria-valuemax={100}>
             <div className="flex justify-between text-xs font-semibold text-slate-600 mb-1">
               <span>Uploading & Processing OCR…</span>
               <span>{uploadProgress}%</span>
@@ -489,67 +461,56 @@ export default function DocumentsPage() {
         )}
 
         {uploadError && (
-          <p className="error-text mt-3 font-medium">{uploadError}</p>
+          <p className="error-text mt-3 font-medium" role="alert">{uploadError}</p>
         )}
-      </div>
+      </section>
 
-      {/* Document Queue Table */}
       {documentsError ? (
-        <div className="card p-6">
-          <p role="alert">{errorText(documentsError, 'Could not load documents.')}</p>
-          <button className="btn-secondary mt-2" onClick={() => void refetch()}>Retry</button>
-        </div>
+        <WorkspaceState kind="error" title="Could not load documents."
+          description={errorText(documentsError, 'Check your connection and try again.')}
+          action={<button type="button" className="btn-secondary" onClick={() => void refetch()}>Try again</button>} />
       ) : isLoading ? (
-        <div className="flex justify-center py-16">
-          <Loader2 className="h-8 w-8 animate-spin text-brand-600" />
-        </div>
+        <WorkspaceState kind="loading" title="Loading documents…" />
       ) : documents.length === 0 ? (
-        <div className="card py-16 flex flex-col items-center text-slate-400 gap-3">
-          <FileSearch className="h-12 w-12 opacity-30" />
-          <p className="text-sm">No documents uploaded yet. Drop a PDF or receipt above!</p>
-        </div>
+        <WorkspaceState kind="empty" title="No documents uploaded yet." icon={FileSearch}
+          description="Add a PDF or receipt to start your review queue." />
       ) : (
-        <div className="card overflow-hidden">
-          <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
-            <h2 className="font-semibold text-slate-900 text-sm">Processing Queue</h2>
-            <span className="text-xs text-slate-500">{documents.length} document{documents.length !== 1 ? 's' : ''}</span>
-          </div>
-
-          <table className="w-full text-sm">
-            <thead className="bg-slate-50 text-slate-500 text-xs">
-              <tr>
-                <th className="text-left px-6 py-3 font-medium">Filename</th>
-                <th className="text-left px-4 py-3 font-medium">Uploaded</th>
-                <th className="text-left px-4 py-3 font-medium">Size</th>
-                <th className="text-left px-4 py-3 font-medium">Type</th>
-                <th className="text-center px-4 py-3 font-medium">Status</th>
-                <th className="px-4 py-3"></th>
+        <WorkspaceRecords title="Processing queue" meta={documents.length + (documents.length === 1 ? ' record' : ' records')}>
+          <table className="workspace-table" role="table" aria-label="Document review queue">
+            <thead role="rowgroup" className="bg-slate-50 text-slate-500 text-xs">
+              <tr role="row">
+                <th role="columnheader" scope="col" className="text-left px-6 py-3 font-medium">Filename</th>
+                <th role="columnheader" scope="col" className="text-left px-4 py-3 font-medium">Uploaded</th>
+                <th role="columnheader" scope="col" className="text-left px-4 py-3 font-medium">Size</th>
+                <th role="columnheader" scope="col" className="text-left px-4 py-3 font-medium">Type</th>
+                <th role="columnheader" scope="col" className="text-center px-4 py-3 font-medium">Status</th>
+                <th role="columnheader" scope="col" className="px-4 py-3"><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-50">
+            <tbody role="rowgroup" className="divide-y divide-slate-50">
               {documents.map((d) => {
                 const conf = STATUS_CONFIG[d.status] ?? STATUS_CONFIG.pending
                 const Icon = conf.icon
                 return (
-                  <tr key={d.id} className="hover:bg-slate-50 transition-colors">
-                    <td className="px-6 py-4">
+                  <tr role="row" key={d.id} className="hover:bg-slate-50 transition-colors">
+                    <td role="cell" data-label="Filename" className="px-6 py-4">
                       <div className="flex items-center gap-3">
                         <FileText className="h-5 w-5 text-slate-400 shrink-0" />
                         <span className="font-medium text-slate-900">{d.original_filename}</span>
                       </div>
                     </td>
-                    <td className="px-4 py-4 text-slate-600">{formatDate(d.created_at)}</td>
-                    <td className="px-4 py-4 text-slate-600">{formatFileSize(d.file_size_bytes)}</td>
-                    <td className="px-4 py-4 text-slate-500 text-xs uppercase font-mono">
+                    <td role="cell" data-label="Uploaded" className="px-4 py-4 text-slate-600">{formatDate(d.created_at)}</td>
+                    <td role="cell" data-label="Size" className="px-4 py-4 text-slate-600">{formatFileSize(d.file_size_bytes)}</td>
+                    <td role="cell" data-label="Type" className="px-4 py-4 text-slate-500 text-xs uppercase font-mono">
                       {d.mime_type.split('/')[1] || d.mime_type}
                     </td>
-                    <td className="px-4 py-4 text-center">
+                    <td role="cell" data-label="Status" className="px-4 py-4 text-center">
                       <span className={`inline-flex items-center gap-1.5 ${conf.cls}`}>
                         <Icon className="h-3 w-3" />
                         {conf.label}
                       </span>
                     </td>
-                    <td className="px-4 py-4 text-right">
+                    <td role="cell" data-label="Action" className="px-4 py-4 text-right">
                       <button
                         onClick={() => setSelectedDocId(d.id)}
                         className="btn-primary !py-1 !px-3 !text-xs"
@@ -563,7 +524,7 @@ export default function DocumentsPage() {
               })}
             </tbody>
           </table>
-        </div>
+        </WorkspaceRecords>
       )}
 
       {/* Review Modal */}

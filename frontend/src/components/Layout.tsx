@@ -1,102 +1,135 @@
-import { NavLink, Outlet } from 'react-router-dom'
+import { Suspense, useEffect, useRef, useState } from 'react'
+import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import {
-  LayoutDashboard,
-  Users,
-  FolderKanban,
-  FileText,
-  CreditCard,
-  Receipt,
-  FileSearch,
-  LogOut,
-  TrendingUp,
-  ChevronRight,
+  ArrowUpRight, ChevronRight, CreditCard, FileSearch, FileText,
+  FolderKanban, LayoutDashboard, LogOut, Menu, Receipt, Users, X,
 } from 'lucide-react'
 import { useAuth } from '@/hooks/useAuth'
-import { cn } from '@/utils/cn'
 import { getApiErrorMessage } from '@/api/client'
+import { LedgerMark } from './LedgerMark'
 
-const NAV_ITEMS = [
-  { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { to: '/clients', label: 'Clients', icon: Users },
-  { to: '/projects', label: 'Projects', icon: FolderKanban },
-  { to: '/invoices', label: 'Invoices', icon: FileText },
-  { to: '/payments', label: 'Payments', icon: CreditCard },
-  { to: '/expenses', label: 'Expenses', icon: Receipt },
-  { to: '/documents', label: 'OCR Studio', icon: FileSearch },
+const groups = [
+  { label: 'Overview', links: [{ to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard }] },
+  {
+    label: 'Money', links: [
+      { to: '/invoices', label: 'Invoices', icon: FileText },
+      { to: '/payments', label: 'Payments', icon: CreditCard },
+      { to: '/expenses', label: 'Expenses', icon: Receipt },
+    ],
+  },
+  {
+    label: 'Management', links: [
+      { to: '/clients', label: 'Clients', icon: Users },
+      { to: '/projects', label: 'Projects', icon: FolderKanban },
+      { to: '/documents', label: 'OCR Studio', icon: FileSearch },
+    ],
+  },
 ]
 
-export default function Layout() {
+function Sidebar({ onNavigate, onDismiss }: { onNavigate?: () => void; onDismiss?: () => void }) {
   const { user, logout, isLoggingOut, logoutError } = useAuth()
-
+  const displayName = user?.full_name ?? 'User'
+  const initials = (user?.full_name?.trim() || user?.email || 'User').split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join('')
   return (
-    <div className="flex h-screen bg-slate-50 overflow-hidden">
-      {/* Sidebar */}
-      <aside className="w-64 bg-slate-900 text-white flex flex-col shrink-0">
-        {/* Logo */}
-        <div className="flex items-center gap-2.5 px-5 py-5 border-b border-slate-700">
-          <div className="bg-brand-500 rounded-lg p-1.5">
-            <TrendingUp className="h-5 w-5 text-white" />
+    <div className="cf-rail">
+      <div className="cf-rail-head">
+        <Link to="/dashboard" className="cf-brand" aria-label="CredFlow home" onClick={onNavigate}>
+          <LedgerMark />
+          <span>CredFlow<small>FINANCE WORKSPACE</small></span>
+        </Link>
+        {onDismiss && <button type="button" className="cf-icon-button cf-rail-close" aria-label="Close navigation" onClick={onDismiss}><X size={21} /></button>}
+      </div>
+      <nav className="cf-navigation" aria-label="Workspace navigation">
+        {groups.map(({ label, links }) => (
+          <div className="cf-nav-group" key={label}>
+            <p>{label}</p>
+            {links.map(({ label: itemLabel, to, icon: Icon }) => (
+              <NavLink key={to} to={to} onClick={onNavigate}>
+                <Icon size={17} strokeWidth={1.9} aria-hidden="true" />
+                <span>{itemLabel}</span>
+                <ChevronRight className="cf-nav-chevron" size={14} aria-hidden="true" />
+              </NavLink>
+            ))}
           </div>
-          <div>
-            <h1 className="font-semibold text-base leading-tight">CredFlow</h1>
-            <p className="text-xs text-slate-400">Financial Intelligence</p>
-          </div>
+        ))}
+      </nav>
+      <div className="cf-rail-footer">
+        <div className="cf-profile">
+          <span aria-hidden="true" className="cf-avatar">{initials}</span>
+          <div className="cf-profile-text"><strong>{displayName}</strong><small>{user?.email}</small></div>
         </div>
-
-        {/* Navigation */}
-        <nav className="flex-1 py-4 space-y-0.5 px-2 overflow-y-auto">
-          {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
-            <NavLink
-              key={to}
-              to={to}
-              className={({ isActive }) =>
-                cn(
-                  'flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors',
-                  isActive
-                    ? 'bg-brand-600 text-white'
-                    : 'text-slate-300 hover:bg-slate-800 hover:text-white',
-                )
-              }
-            >
-              <Icon className="h-4 w-4 shrink-0" />
-              {label}
-              <ChevronRight className="h-3 w-3 ml-auto opacity-40" />
-            </NavLink>
-          ))}
-        </nav>
-
-        {/* User footer */}
-        <div className="border-t border-slate-700 p-4">
-          <div className="flex items-center gap-3 mb-3">
-            <div className="w-8 h-8 rounded-full bg-brand-600 flex items-center justify-center text-sm font-semibold shrink-0">
-              {user?.full_name?.[0]?.toUpperCase() ?? user?.email?.[0]?.toUpperCase() ?? 'U'}
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-sm font-medium text-white truncate">
-                {user?.full_name ?? 'User'}
-              </p>
-              <p className="text-xs text-slate-400 truncate">{user?.email}</p>
-            </div>
-          </div>
-          <button
-            onClick={() => logout()}
-            disabled={isLoggingOut}
-            className="w-full flex items-center gap-2 px-3 py-2 text-sm text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition-colors"
-          >
-            <LogOut className="h-4 w-4" />
-            {isLoggingOut ? 'Signing out…' : 'Sign out'}
-          </button>
-          {logoutError && <p className="mt-1 text-sm text-red-300" role="alert">
-            {getApiErrorMessage(logoutError, 'Could not sign out. Please try again.')}
-          </p>}
-        </div>
-      </aside>
-
-      {/* Main content */}
-      <main className="flex-1 overflow-y-auto">
-        <Outlet />
-      </main>
+        <button type="button" onClick={() => logout()} disabled={isLoggingOut} className="cf-logout">
+          <LogOut size={16} aria-hidden="true" /> {isLoggingOut ? 'Signing out…' : 'Sign out'}
+        </button>
+        {logoutError && <p className="mt-1 text-sm text-red-200" role="alert">
+          {getApiErrorMessage(logoutError, 'Could not sign out. Please try again.')}
+        </p>}
+      </div>
     </div>
   )
 }
 
+export default function Layout() {
+  const { pathname } = useLocation()
+  const { user } = useAuth()
+  const [open, setOpen] = useState(false)
+  const drawer = useRef<HTMLDialogElement>(null)
+  const main = useRef<HTMLElement>(null)
+  const current = groups.flatMap((group) => group.links).find(({ to }) => pathname === to || pathname.startsWith(to + '/'))
+  const [isDesktop, setIsDesktop] = useState(() => window.matchMedia('(min-width: 960px)').matches)
+
+  useEffect(() => {
+    const query = window.matchMedia('(min-width: 960px)')
+    const change = (event: MediaQueryListEvent) => {
+      setIsDesktop(event.matches)
+      if (event.matches) setOpen(false)
+    }
+    query.addEventListener('change', change)
+    return () => query.removeEventListener('change', change)
+  }, [])
+
+  useEffect(() => {
+    if (open && !drawer.current?.open) drawer.current?.showModal()
+    else if (!open && drawer.current?.open) drawer.current.close()
+  }, [open])
+
+  function goToContent() {
+    drawer.current?.close()
+    setOpen(false)
+    window.requestAnimationFrame(() => main.current?.focus())
+  }
+
+  return (
+    <div className="cf-app">
+      <a className="cf-skip" href="#workspace-content">Skip to content</a>
+      {isDesktop && <aside className="cf-desktop-rail" aria-label="CredFlow sidebar"><Sidebar /></aside>}
+      {!isDesktop && (
+        <dialog
+          className="cf-drawer"
+          id="workspace-navigation"
+          ref={drawer}
+          aria-label="Workspace menu"
+          onClose={() => setOpen(false)}
+          onClick={(event) => { if (event.target === event.currentTarget) setOpen(false) }}
+        >
+          <Sidebar onNavigate={goToContent} onDismiss={() => setOpen(false)} />
+        </dialog>
+      )}
+      <div className="cf-workspace">
+        <header className="cf-topbar">
+          <div className="cf-topbar-left">
+            {!isDesktop && <button type="button" className="cf-icon-button" aria-label="Open navigation" aria-controls="workspace-navigation" aria-expanded={open} onClick={() => setOpen(true)}><Menu size={21} /></button>}
+            <div className="cf-breadcrumb"><span>Workspace</span><ChevronRight size={13} aria-hidden="true" /><strong>{current?.label ?? 'Dashboard'}</strong></div>
+          </div>
+          <div className="cf-topbar-right">
+            <span className="cf-currency" aria-label={`Workspace currency: ${user?.default_currency ?? 'INR'}`}><span aria-hidden="true" />{user?.default_currency ?? 'INR'}</span>
+            {isDesktop && pathname === '/dashboard' && <Link className="cf-topbar-link" to="/invoices">Invoices <ArrowUpRight size={15} aria-hidden="true" /></Link>}
+          </div>
+        </header>
+        <main id="workspace-content" tabIndex={-1} className="cf-main" ref={main}>
+          <Suspense fallback={<p role="status" className="cf-route-loading">Loading page…</p>}><Outlet /></Suspense>
+        </main>
+      </div>
+    </div>
+  )
+}

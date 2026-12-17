@@ -1,16 +1,23 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createServer as viteServer } from 'vite'
+import { createServer as viteServer, preview as vitePreview } from 'vite'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const browserPort = Number(process.env.CREDFLOW_BROWSER_PORT || '4181')
 const now = '2026-01-01T00:00:00Z'
+const previewDir = process.env.CREDFLOW_PREVIEW_DIR
+const months = ['2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12']
+const received = [2400, 1650, 3300, 2600, 4200, 2840.65]
+const costs = [1050, 1850, 950, 640, 1170, 1060]
+const sum = (values) => values.reduce((acc, value) => acc + value, 0)
+const receiptTotal = sum(received)
+const paid = () => 6710.50 + Number(expense.paid_total)
 const user = { id: 'synthetic-user', email: 'test@example.com', full_name: 'Local Browser User', default_currency: 'USD', created_at: now }
 let client = { id: 'synthetic-client', user_id: user.id, name: 'Synthetic Client', email: 'old@example.com', phone: '123', billing_address: null, is_archived: false, active_projects_count: 1, outstanding_balance: '5.00', currency: 'USD', created_at: now, updated_at: now }
 let project = { id: 'synthetic-project', user_id: user.id, client_id: client.id, client_name: client.name, name: 'Synthetic Project', description: null, status: 'active', contract_value: '100.00', estimated_remaining_costs: '10.00', currency: 'USD', start_date: '2026-02-01', end_date: '2026-03-01', created_at: now, updated_at: now }
@@ -60,7 +67,30 @@ const fixture = createServer(async (req, res) => {
         return reply(project)
       }
     }
-    if (path === '/analytics/overview') return reply({ currency: 'USD', total_cash_received: '10.00', total_costs_paid: expense.paid_total, outstanding_receivables: '5.00', net_cash_flow: (10 - Number(expense.paid_total)).toFixed(2), projects: [] })
+    if (path === '/analytics/overview') return reply({
+      currency: 'USD', total_cash_received: receiptTotal.toFixed(2), total_costs_paid: paid().toFixed(2),
+      outstanding_receivables: '3850.00', disputed_receivables: '0.00', net_cash_flow: (receiptTotal - paid()).toFixed(2),
+      projects: [
+        { project_id: project.id, project_name: 'Studio North rebrand', client_name: 'Studio North', net_cash_flow: '2860.00', estimated_profit_margin_percent: '48.2' },
+        { project_id: 'demo-bright', project_name: 'Brightside launch', client_name: 'Brightside Co.', net_cash_flow: '1580.00', estimated_profit_margin_percent: '35.5' },
+      ],
+    })
+    if (path === '/analytics/cash-flow') return reply({
+      entries: months.map((period, i) => ({ period, cash_received: received[i].toFixed(2), costs_paid: costs[i].toFixed(2), net_flow: (received[i] - costs[i]).toFixed(2), is_partial: i === 5 })),
+      total_cash_received: receiptTotal.toFixed(2), total_costs_paid: sum(costs).toFixed(2),
+      net_cash_flow: (receiptTotal - sum(costs)).toFixed(2), currency: 'USD', period_start: '2026-07-01', as_of_date: '2026-12-17',
+    })
+    if (path === '/analytics/forecast') return reply({
+      target_period: '2026-12', predicted_receipts: '3366.67', variability_low: '2711.78', variability_high: '4021.56',
+      as_of_date: '2026-12-17', coverage_start_period: '2026-07', required_periods: months.slice(2, 5),
+      method: 'mean_of_three_completed_months', history_months_used: 3, has_sufficient_data: true,
+      message: 'Estimate based on receipts in the three most recent completed months.', currency: 'USD',
+      monthly_history: months.slice(2, 5).map((period, i) => ({ period, amount: received[i + 2].toFixed(2) })),
+    })
+    if (path === '/analytics/insights') return reply({
+      insights: [{ id: 'demo-insight', category: 'overdue_invoices', severity: 'warning', title: 'One invoice is overdue', message: '$950.00 is past its due date.', action_suggestion: 'Review the invoice before following up with the client.' }],
+      total_insights: 1, critical_count: 0, warning_count: 1, currency: 'USD', as_of_date: '2026-12-17',
+    })
     return reply({ detail: 'Not part of the synthetic test' }, 404)
   } catch (error) {
     return reply({ detail: error.message }, 500)
@@ -84,8 +114,15 @@ try {
   await once(fixture, 'listening')
   process.env.VITE_API_BASE_URL = '/api/v1'
   process.env.DEV_API_PROXY_TARGET = 'http://127.0.0.1:' + fixture.address().port
-  vite = await viteServer({ root, configFile: root + '/vite.config.ts', server: { host: '127.0.0.1', port: browserPort, strictPort: true } })
-  await vite.listen()
+  const viteOptions = { root, configFile: root + '/vite.config.ts' }
+  const address = { host: '127.0.0.1', port: browserPort, strictPort: true }
+  if (process.env.CREDFLOW_PRODUCTION_PREVIEW === '1') {
+    // Requires a local build and exercises the actual production bundles.
+    vite = await vitePreview({ ...viteOptions, preview: address })
+  } else {
+    vite = await viteServer({ ...viteOptions, server: address })
+    await vite.listen()
+  }
   browser = spawn(process.env.CHROMIUM_BIN || 'chromium', [
     '--headless', '--no-first-run', '--disable-dev-shm-usage',
     ...(process.env.CREDFLOW_CHROME_NO_SANDBOX === '1' ? ['--no-sandbox'] : []),
@@ -123,17 +160,57 @@ try {
   const input = (name, value) => evaluate(`(() => { const el = document.querySelector(${JSON.stringify('input[name="' + name + '"]')}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(value)}); el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`)
   const button = (selector) => evaluate(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); el.click(); return true; })()`)
   const link = (href) => button('a[href="' + href + '"]')
+  const viewport = (width, height, mobile = false) => cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile })
+  const noOverflow = () => evaluate('document.documentElement.scrollWidth <= innerWidth')
+  async function screenshot(name) {
+    if (!previewDir) return
+    await evaluate('document.fonts.ready.then(() => Promise.allSettled(document.getAnimations().filter(a => Number.isFinite(a.effect.getComputedTiming().endTime)).map(a => a.finished))).then(() => true)')
+    const { data } = await cdp('Page.captureScreenshot', { format: 'png', fromSurface: true })
+    await writeFile(join(previewDir, name), Buffer.from(data, 'base64'))
+  }
+  await viewport(1440, 1030)
   await cdp('Page.navigate', { url: 'http://127.0.0.1:' + browserPort + '/login' })
   try { await domText('Welcome back') } catch (error) {
     const state = await evaluate('({ url: location.href, title: document.title, text: document.body.innerText.slice(0, 120) })')
     throw new Error('Local login screen did not load: ' + JSON.stringify(state), { cause: error })
   }
+  assert.equal(await evaluate("document.querySelector('label[for=login-email]').control.name"), 'email')
+  assert(await noOverflow(), 'desktop sign-in must not horizontally overflow')
+  await screenshot('CredFlow-Sign-In.png')
   await input('email', 'test@example.com')
   await input('password', 'Synthetic-Fake-Password')
   await button('form button[type=submit]')
   await domText('Local Browser User')
   await domText('All-time totals in USD.')
-  await link('/clients')
+  await domText('$3,366.67')
+  await domText('One invoice is overdue')
+  await waitFor(() => evaluate("!!document.querySelector('.cf-chart svg.recharts-surface')"), 'real SVG cash-flow chart')
+  assert(await noOverflow(), 'desktop dashboard must not horizontally overflow')
+  await screenshot('CredFlow-Dashboard-Desktop.png')
+  await evaluate("document.querySelector('.cf-chart-details summary').focus()")
+  assert.equal(await evaluate("document.activeElement.tagName"), 'SUMMARY')
+  await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', unmodifiedText: '\r', windowsVirtualKeyCode: 13 })
+  await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
+  await waitFor(() => evaluate("document.querySelector('.cf-chart-details').open && document.querySelector('.cf-chart-details tfoot').innerText.includes('$10,270.65')"), 'exact monthly data table')
+  await button('.cf-chart-details summary')
+
+  await viewport(390, 1040, true)
+  await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
+  await waitFor(() => evaluate("!!document.querySelector('button[aria-label=\"Open navigation\"]')"), 'mobile navigation trigger')
+  assert(await noOverflow(), 'mobile dashboard must not horizontally overflow')
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.cf-thread-motion')).animationName"), 'none')
+  await screenshot('CredFlow-Dashboard-Mobile.png')
+  await evaluate("document.querySelector('button[aria-label=\"Open navigation\"]').focus()")
+  await button('button[aria-label="Open navigation"]')
+  await waitFor(() => evaluate("document.querySelector('.cf-drawer').open"), 'native mobile navigation modal')
+  await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+  await waitFor(() => evaluate("!document.querySelector('.cf-drawer').open && document.activeElement.getAttribute('aria-label') === 'Open navigation'"), 'Escape closes navigation and restores focus')
+  await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+  await button('button[aria-label="Open navigation"]')
+  await button('.cf-drawer a[href="/clients"]')
+  await waitFor(() => evaluate("location.pathname === '/clients' && !document.querySelector('.cf-drawer').open && document.activeElement.id === 'workspace-content'"), 'mobile route and focus transfer')
+  await viewport(1440, 1030)
+  await waitFor(() => evaluate("!!document.querySelector('.cf-desktop-rail')"), 'desktop navigation restoration')
   await domText('old@example.com')
   await button('button[aria-label="Edit client Synthetic Client"]')
   await input('email', 'updated@example.com')
@@ -168,7 +245,7 @@ try {
   assert.equal(expensePaymentWritten.paid_date, expenseDay)
   await waitFor(() => evaluate("!document.body.innerText.includes('Record Outgoing Cash Disbursement') && document.body.innerText.includes('$0.00')"), 'updated expense balance')
   await link('/dashboard')
-  await waitFor(() => evaluate("Array.from(document.querySelectorAll('.card')).some(card => card.innerText.includes('Costs Paid') && card.innerText.includes('$40.00'))"), 'updated dashboard Costs Paid')
+  await waitFor(() => evaluate("Array.from(document.querySelectorAll('.cf-money-metric')).some(card => card.innerText.includes('Costs Paid') && card.innerText.includes('$6,750.50'))"), 'updated dashboard Costs Paid')
 
   failClientRead = true
   await cdp('Page.navigate', { url: 'http://127.0.0.1:' + browserPort + '/clients' })
@@ -178,15 +255,30 @@ try {
   await evaluate("Array.from(document.querySelectorAll('button')).find(el => el.textContent.trim() === 'Try again').click()")
   await domText('updated@example.com')
   await evaluate("Array.from(document.querySelectorAll('button')).find(el => el.textContent.trim() === 'Sign out').click()")
-  await domText('Sign in to your account')
-  console.log('Chromium entry smoke passed: proxied session login/account currency/logout, client edit + retry, project date clear/remaining costs + margin, expense paid_date and refreshed dashboard Costs Paid.')
+  await domText('Sign in to your finance workspace.')
+  await viewport(390, 844, true)
+  await waitFor(() => evaluate("innerWidth === 390 && matchMedia('(max-width: 810px)').matches"), '390px sign-in breakpoint')
+  await evaluate("window.scrollTo(0, 0); true")
+  await screenshot('CredFlow-Sign-In-Mobile.png')
+  assert(await noOverflow(), 'mobile sign-in must not horizontally overflow')
+  const authBounds = await evaluate("({ bottom: document.querySelector('form button[type=submit]').getBoundingClientRect().bottom, height: innerHeight })")
+  assert(authBounds.bottom <= authBounds.height, 'sign-in CTA must be visible at 390x844: ' + JSON.stringify(authBounds))
+  await viewport(320, 740, true)
+  await waitFor(() => evaluate("innerWidth === 320"), '320px sign-in breakpoint')
+  assert(await noOverflow(), '320px sign-in must not horizontally overflow')
+  await link('/register')
+  await domText('Create your account')
+  assert(await noOverflow(), '320px sign-up must not horizontally overflow')
+  assert.equal(await evaluate("document.querySelector('label[for=register-currency]').control.value"), 'INR')
+  console.log('Chromium entry smoke passed: proxied session login/account currency/logout, client edit + retry, project date clear/remaining costs + margin, expense paid_date and refreshed dashboard Costs Paid, desktop/mobile chart and exact table, reduced motion, mobile keyboard navigation and focus, and compact account forms.')
 } finally {
   socket?.close()
   if (browser && browser.exitCode === null) {
     browser.kill()
     await Promise.race([once(browser, 'exit'), sleep(1500)])
   }
-  await vite?.close()
+  if (vite?.close) await vite.close()
+  else if (vite?.httpServer) await new Promise(resolve => vite.httpServer.close(resolve))
   await new Promise((resolve) => fixture.close(resolve))
   await rm(dir, { recursive: true, force: true, maxRetries: 3 })
 }

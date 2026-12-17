@@ -1,9 +1,10 @@
+import { WorkspaceHeader, WorkspaceRecords, WorkspaceState, WorkspaceDialog } from '@/components/workspace/Workspace'
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useForm, useFieldArray } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
-import { Plus, Receipt, Loader2, Trash2, X } from 'lucide-react'
+import { Plus, Receipt, Loader2, Trash2 } from 'lucide-react'
 import { expensesApi } from '@/api/expenses'
 import { projectsApi } from '@/api/projects'
 import type { Expense, ExpenseCategory, ExpenseStatus, ExpenseCreate } from '@/types'
@@ -28,7 +29,7 @@ const STATUS_MAP: Record<ExpenseStatus, { label: string; cls: string }> = {
   incurred: { label: 'Unpaid', cls: 'badge-red' },
   cancelled: { label: 'Cancelled', cls: 'badge-slate' },
   partially_paid: { label: 'Partial', cls: 'badge-yellow' },
-  paid: { label: 'Paid', cls: 'badge-green' },
+  paid: { label: 'Paid', cls: 'badge-positive' },
 }
 
 const expenseSchema = z.object({
@@ -111,23 +112,17 @@ function CreateExpenseModal({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
-        <div className="sticky top-0 bg-white flex items-center justify-between px-6 py-4 border-b">
-          <h3 className="font-semibold text-slate-900">Record Expense</h3>
-          <button onClick={onClose} className="btn-ghost !p-1"><X className="h-4 w-4" /></button>
-        </div>
-
+    <WorkspaceDialog title="Record Expense" onClose={onClose} size="medium" busy={createMutation.isPending}>
         <form onSubmit={handleSubmit(onSubmit)} className="p-6 space-y-4">
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="label">Vendor Name *</label>
-              <input {...register('vendor_name')} className="input" placeholder="AWS, Figma, Upwork" />
+              <label className="label" htmlFor="expenses-vendor_name">Vendor Name *</label>
+              <input id="expenses-vendor_name" {...register('vendor_name')} className="input" placeholder="AWS, Figma, Upwork" />
               {errors.vendor_name && <p className="error-text">{errors.vendor_name.message}</p>}
             </div>
             <div>
-              <label className="label">Category *</label>
-              <select {...register('category')} className="input">
+              <label className="label" htmlFor="expenses-category">Category *</label>
+              <select id="expenses-category" {...register('category')} className="input">
                 {CATEGORIES.map((c) => (
                   <option key={c.value} value={c.value}>{c.label}</option>
                 ))}
@@ -137,25 +132,25 @@ function CreateExpenseModal({ onClose }: { onClose: () => void }) {
 
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="label">Total Amount *</label>
-              <input {...register('total_amount')} className="input" placeholder="12000.00" />
+              <label className="label" htmlFor="expenses-total_amount">Total Amount *</label>
+              <input id="expenses-total_amount" {...register('total_amount')} className="input" placeholder="12000.00" />
               {errors.total_amount && <p className="error-text">{errors.total_amount.message}</p>}
             </div>
             <div>
-              <label className="label">Currency</label>
-              <input {...register('currency')} readOnly className="input" aria-label="Workspace currency" />
+              <label className="label" htmlFor="expenses-currency">Currency</label>
+              <input id="expenses-currency" {...register('currency')} readOnly className="input" aria-label="Workspace currency" />
             </div>
           </div>
 
           <div>
-            <label className="label">Incurred Date *</label>
-            <input {...register('incurred_date')} type="date" className="input" />
+            <label className="label" htmlFor="expenses-incurred_date">Incurred Date *</label>
+            <input id="expenses-incurred_date" {...register('incurred_date')} type="date" className="input" />
             {errors.incurred_date && <p className="error-text">{errors.incurred_date.message}</p>}
           </div>
 
           <div>
-            <label className="label">Description / Notes</label>
-            <textarea {...register('description')} className="input" rows={2} placeholder="Purpose of this expense…" />
+            <label className="label" htmlFor="expenses-description">Description / Notes</label>
+            <textarea id="expenses-description" {...register('description')} className="input" rows={2} placeholder="Purpose of this expense…" />
           </div>
 
           {/* Project Cost Attribution */}
@@ -220,8 +215,7 @@ function CreateExpenseModal({ onClose }: { onClose: () => void }) {
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </WorkspaceDialog>
   )
 }
 
@@ -239,23 +233,13 @@ export default function ExpensesPage() {
   })
 
   return (
-    <div className="p-8 space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">Expenses</h1>
-          <p className="text-slate-500 text-sm mt-1">
-            Track business operating costs, project attributions & cash outflows
-          </p>
-        </div>
-        <button onClick={() => setCreateOpen(true)} className="btn-primary">
-          <Plus className="h-4 w-4" /> Record Expense
-        </button>
-      </div>
+    <div className="workspace-page">
+      <WorkspaceHeader section="Costs & disbursements" title="Expenses" description="See what your business has spent, what has been paid, and what is still due." icon={Receipt} action={<button onClick={() => setCreateOpen(true)} className="btn-primary">           <Plus className="h-4 w-4" /> Record Expense         </button>} />
 
       {/* Filter */}
-      <div className="flex gap-2 overflow-x-auto pb-1">
+      <div className="workspace-toolbar" aria-label="Expense category filter">
         <button
-          onClick={() => setCategoryFilter('all')}
+          onClick={() => setCategoryFilter('all')} aria-pressed={categoryFilter === 'all'}
           className={categoryFilter === 'all' ? 'btn-primary !py-1.5 !text-xs' : 'btn-secondary !py-1.5 !text-xs'}
         >
           All
@@ -263,7 +247,7 @@ export default function ExpensesPage() {
         {CATEGORIES.map((c) => (
           <button
             key={c.value}
-            onClick={() => setCategoryFilter(c.value)}
+            onClick={() => setCategoryFilter(c.value)} aria-pressed={categoryFilter === c.value}
             className={categoryFilter === c.value ? 'btn-primary !py-1.5 !text-xs' : 'btn-secondary !py-1.5 !text-xs'}
           >
             {c.label}
@@ -272,54 +256,50 @@ export default function ExpensesPage() {
       </div>
 
       {isLoading ? (
-        <div className="flex justify-center py-16">
-          <Loader2 className="h-8 w-8 animate-spin text-brand-600" />
-        </div>
+        <WorkspaceState kind="loading" title="Loading expenses…" />
       ) : isError ? (
-        <div className="card p-5" role="alert">Could not load expenses. <button onClick={() => void refetch()}>Retry</button></div>
+        <WorkspaceState kind="error" title="Could not load expenses." description="Check your connection and try again."
+          action={<button type="button" className="btn-secondary" onClick={() => void refetch()}>Try again</button>} />
       ) : expenses.length === 0 ? (
-        <div className="card py-16 flex flex-col items-center text-slate-400 gap-3">
-          <Receipt className="h-12 w-12 opacity-30" />
-          <p className="text-sm">No expenses recorded yet.</p>
-        </div>
+        <WorkspaceState kind="empty" title="No expenses found." description="Add a record or try another filter." icon={Receipt} />
       ) : (
-        <div className="card overflow-hidden">
-          <table className="w-full text-sm">
-            <thead className="bg-slate-50 text-slate-500 text-xs">
-              <tr>
-                <th className="text-left px-6 py-3 font-medium">Incurred Date</th>
-                <th className="text-left px-4 py-3 font-medium">Vendor</th>
-                <th className="text-left px-4 py-3 font-medium">Category</th>
-                <th className="text-right px-4 py-3 font-medium">Total Cost</th>
-                <th className="text-right px-4 py-3 font-medium">Paid</th>
-                <th className="text-right px-4 py-3 font-medium">Outstanding</th>
-                <th className="text-center px-4 py-3 font-medium">Status</th>
-                <th className="px-4 py-3"></th>
+        <WorkspaceRecords title="Expenses register" meta={expenses.length + (expenses.length === 1 ? " record" : " records")}>
+          <table className="workspace-table" role="table" aria-label="Expenses register">
+            <thead role="rowgroup" className="bg-slate-50 text-slate-500 text-xs">
+              <tr role="row">
+                <th role="columnheader" scope="col" className="text-left px-6 py-3 font-medium">Incurred Date</th>
+                <th role="columnheader" scope="col" className="text-left px-4 py-3 font-medium">Vendor</th>
+                <th role="columnheader" scope="col" className="text-left px-4 py-3 font-medium">Category</th>
+                <th role="columnheader" scope="col" className="text-right px-4 py-3 font-medium">Total Cost</th>
+                <th role="columnheader" scope="col" className="text-right px-4 py-3 font-medium">Paid</th>
+                <th role="columnheader" scope="col" className="text-right px-4 py-3 font-medium">Outstanding</th>
+                <th role="columnheader" scope="col" className="text-center px-4 py-3 font-medium">Status</th>
+                <th role="columnheader" scope="col" className="px-4 py-3"><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-50">
+            <tbody role="rowgroup" className="divide-y divide-slate-50">
               {expenses.map((exp) => {
                 const st = STATUS_MAP[exp.derived_status.toLowerCase() as ExpenseStatus]
                 return (
-                  <tr key={exp.id} className="hover:bg-slate-50">
-                    <td className="px-6 py-4 text-slate-600">{formatDate(exp.incurred_date)}</td>
-                    <td className="px-4 py-4 font-medium text-slate-900">{exp.vendor_name}</td>
-                    <td className="px-4 py-4 text-slate-600 capitalize">
+                  <tr role="row" key={exp.id} className="hover:bg-slate-50">
+                    <td role="cell" data-label="Incurred" className="px-6 py-4 text-slate-600">{formatDate(exp.incurred_date)}</td>
+                    <td role="cell" data-label="Vendor" className="px-4 py-4 font-medium text-slate-900">{exp.vendor_name}</td>
+                    <td role="cell" data-label="Category" className="px-4 py-4 text-slate-600 capitalize">
                       {exp.category.replace('_', ' ')}
                     </td>
-                    <td className="px-4 py-4 text-right font-semibold text-slate-900">
+                    <td role="cell" data-label="Total cost" className="px-4 py-4 text-right font-semibold text-slate-900">
                       {formatCurrency(exp.total_amount, exp.currency ?? currency)}
                     </td>
-                    <td className="px-4 py-4 text-right text-slate-700">
+                    <td role="cell" data-label="Paid" className="px-4 py-4 text-right text-slate-700">
                       {formatCurrency(exp.paid_total, exp.currency ?? currency)}
                     </td>
-                    <td className="px-4 py-4 text-right text-slate-700">
+                    <td role="cell" data-label="Outstanding" className="px-4 py-4 text-right text-slate-700">
                       {formatCurrency(exp.amount_remaining, exp.currency ?? currency)}
                     </td>
-                    <td className="px-4 py-4 text-center">
+                    <td role="cell" data-label="Status" className="px-4 py-4 text-center">
                       <span className={st?.cls ?? 'badge-slate'}>{st?.label ?? exp.status}</span>
                     </td>
-                    <td className="px-4 py-4 text-right">
+                    <td role="cell" data-label="Action" className="px-4 py-4 text-right">
                       {exp.status !== 'cancelled' && (minorUnits(exp.amount_remaining) ?? 0n) > 0n && (
                         <button
                           onClick={() => setPaymentExpense(exp)}
@@ -334,7 +314,7 @@ export default function ExpensesPage() {
               })}
             </tbody>
           </table>
-        </div>
+        </WorkspaceRecords>
       )}
 
       {createOpen && <CreateExpenseModal onClose={() => setCreateOpen(false)} />}

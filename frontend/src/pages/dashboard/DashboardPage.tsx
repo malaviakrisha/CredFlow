@@ -1,201 +1,112 @@
 import { useQuery } from '@tanstack/react-query'
-import {
-  TrendingUp,
-  TrendingDown,
-  DollarSign,
-  AlertCircle,
-  Loader2,
-  ArrowUpRight,
-} from 'lucide-react'
+import { AlertCircle, ArrowDownLeft, ArrowUpRight, CalendarDays, FolderKanban, Loader2, ReceiptText, Wallet } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { analyticsApi } from '@/api/analytics'
 import { formatCurrency } from '@/utils/format'
 import { useAuth } from '@/hooks/useAuth'
-import { Link } from 'react-router-dom'
+import { LedgerThreads } from '@/components/LedgerMark'
 import { CashAnalyticsSection, FinancialInsightsSection } from './DashboardAnalytics'
+import './dashboard.css'
 
-function KpiCard({
-  title,
-  value,
-  icon: Icon,
-  trend,
-  trendLabel,
-  colorClass,
-  currency,
-}: {
-  title: string
-  value: string
-  icon: React.ElementType
-  trend?: 'up' | 'down' | 'neutral'
-  trendLabel?: string
-  colorClass: string
-  currency?: string
+function LedgerMetric({ title, value, subtext, to, icon: Icon, variant }: {
+  title: string; value: string; subtext: string; to: string; icon: LucideIcon; variant: 'in' | 'out' | 'due'
 }) {
   return (
-    <div className="card p-6">
-      <div className="flex items-center justify-between mb-4">
-        <p className="text-sm font-medium text-slate-500">{title}</p>
-        <div className={`p-2 rounded-lg ${colorClass}`}>
-          <Icon className="h-5 w-5" />
-        </div>
-      </div>
-      <p className="text-2xl font-bold text-slate-900">
-        {formatCurrency(value, currency ?? 'INR')}
-      </p>
-      {trendLabel && (
-        <div
-          className={`flex items-center gap-1 mt-2 text-xs ${
-            trend === 'up'
-              ? 'text-green-600'
-              : trend === 'down'
-              ? 'text-red-600'
-              : 'text-slate-500'
-          }`}
-        >
-          {trend === 'up' && <TrendingUp className="h-3 w-3" />}
-          {trend === 'down' && <TrendingDown className="h-3 w-3" />}
-          {trendLabel}
-        </div>
-      )}
-    </div>
+    <Link className={`cf-money-metric cf-metric-${variant}`} to={to}>
+      <span className="cf-metric-icon"><Icon size={18} strokeWidth={1.9} aria-hidden="true" /></span>
+      <span className="cf-money-copy">
+        <strong>{title}</strong>
+        <span className="cf-money">{value}</span>
+        <small>{subtext}</small>
+      </span>
+      <ArrowUpRight className="cf-metric-arrow" size={15} aria-hidden="true" />
+    </Link>
   )
 }
 
 export default function DashboardPage() {
   const { user } = useAuth()
-  const currency = user?.default_currency ?? 'INR'
-
-  const {
-    data: overview,
-    isLoading: overviewLoading,
-    error: overviewError,
-  } = useQuery({
+  const overview = useQuery({
     queryKey: ['analytics', 'overview'],
     queryFn: () => analyticsApi.overview(),
   })
-
-  if (overviewLoading) {
-    return (
-      <div className="flex items-center justify-center h-64">
-        <Loader2 className="h-8 w-8 animate-spin text-brand-600" />
-      </div>
-    )
-  }
-
-  if (overviewError) {
-    return (
-      <div className="p-8">
-        <div className="bg-red-50 border border-red-200 rounded-xl p-6 flex items-center gap-3">
-          <AlertCircle className="h-5 w-5 text-red-500 shrink-0" />
-          <p className="text-red-700 text-sm">Failed to load dashboard data. Please try again.</p>
-        </div>
-      </div>
-    )
-  }
+  const data = overview.data
+  const currency = data?.currency ?? user?.default_currency ?? 'INR'
+  const money = (value: string | number) => formatCurrency(value, currency)
+  const today = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date())
 
   return (
-    <div className="p-8 space-y-8">
-      {/* Page header */}
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">Dashboard</h1>
-        <p className="text-slate-500 text-sm mt-1">
-          Welcome back{user?.full_name ? `, ${user.full_name}` : ''}! Here's your financial overview and receipts forecast.
-        </p>
+    <div className="cf-dashboard">
+      <div className="cf-dash-header">
+        <div>
+          <p className="cf-eyebrow"><span className="cf-status-dot" /> Financial overview</p>
+          <h1 className="cf-display">Dashboard</h1>
+          <p className="cf-dash-welcome">Welcome back{user?.full_name ? `, ${user.full_name}` : ''}. See what came in, what went out, and what’s still owed.</p>
+        </div>
+        <span className="cf-dash-date"><CalendarDays size={15} aria-hidden="true" /><span>Today · {today}</span></span>
       </div>
 
-      <FinancialInsightsSection />
-
-      <p className="text-sm text-slate-500">All-time totals in {overview?.currency ?? currency}. Outstanding excludes disputed invoices.</p>
-      {overview?.foreign_currency_records ? <p role="status" className="text-sm text-amber-700">{overview.foreign_currency_records} records in other currencies are excluded from these totals. No currency conversion was applied.</p> : null}
-      {overview?.disputed_receivables && overview.disputed_receivables !== '0.00' ? <p className="text-sm text-slate-600">Disputed balance: {formatCurrency(overview.disputed_receivables, overview.currency)}</p> : null}
-      {/* KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
-        <KpiCard
-          title="Net Cash Flow"
-          value={overview?.net_cash_flow ?? '0'}
-          icon={TrendingUp}
-          colorClass="bg-brand-100 text-brand-700"
-          currency={currency}
-          trendLabel="Received minus Paid"
-        />
-        <KpiCard
-          title="Cash Received"
-          value={overview?.total_cash_received ?? '0'}
-          icon={DollarSign}
-          colorClass="bg-green-100 text-green-700"
-          currency={currency}
-          trend="up"
-          trendLabel="Total incoming payments"
-        />
-        <KpiCard
-          title="Costs Paid"
-          value={overview?.total_costs_paid ?? '0'}
-          icon={TrendingDown}
-          colorClass="bg-orange-100 text-orange-700"
-          currency={currency}
-          trend="down"
-          trendLabel="Total outgoing payments"
-        />
-        <KpiCard
-          title="Outstanding Receivables"
-          value={overview?.outstanding_receivables ?? '0'}
-          icon={AlertCircle}
-          colorClass="bg-yellow-100 text-yellow-700"
-          currency={currency}
-          trendLabel="Unpaid invoice balances"
-        />
-      </div>
+      {overview.isPending && <div className="cf-dash-state" role="status"><Loader2 className="animate-spin" size={17} aria-hidden="true" /> Loading dashboard…</div>}
+      {overview.isError && <div className="cf-dash-state" role="alert"><AlertCircle size={17} aria-hidden="true" /> Dashboard totals couldn’t load. <button type="button" className="btn-secondary" onClick={() => void overview.refetch()}>Retry totals</button></div>}
+      {data && <>
+        <section className="cf-ledger-hero" aria-labelledby="net-cash-heading">
+          <div className="cf-ledger-hero-content">
+            <div className="cf-hero-head"><span className="cf-hero-icon"><Wallet size={19} aria-hidden="true" /></span><h2 id="net-cash-heading">Net Cash Flow</h2></div>
+            <p className="cf-hero-value cf-money">{money(data.net_cash_flow)}</p>
+            <p className="cf-hero-description">Cash received minus costs paid</p>
+            <p className="cf-hero-period">All-time totals in {currency}.</p>
+          </div>
+          <LedgerThreads className="cf-hero-threads" />
+        </section>
+        <div className="cf-money-grid">
+          <LedgerMetric title="Cash Received" value={money(data.total_cash_received)} subtext="Incoming payments" to="/payments" icon={ArrowDownLeft} variant="in" />
+          <LedgerMetric title="Costs Paid" value={money(data.total_costs_paid)} subtext="Outgoing payments" to="/expenses" icon={ArrowUpRight} variant="out" />
+          <LedgerMetric title="Outstanding Receivables" value={money(data.outstanding_receivables)} subtext="Open invoices, excluding disputes" to="/invoices" icon={ReceiptText} variant="due" />
+        </div>
+        {(!!data.foreign_currency_records || (data.disputed_receivables && Number(data.disputed_receivables) !== 0)) && <div className="cf-dash-notice" role="status">
+          <AlertCircle size={16} aria-hidden="true" />
+          <div>
+            {!!data.foreign_currency_records && <p>{data.foreign_currency_records} records in other currencies are excluded. No currency conversion was applied.</p>}
+            {data.disputed_receivables && Number(data.disputed_receivables) !== 0 && <p>Disputed balance: {money(data.disputed_receivables)}.</p>}
+          </div>
+        </div>}
+      </>}
 
       <CashAnalyticsSection />
+      <FinancialInsightsSection />
 
-      {/* Active Projects Profitability */}
-      <div className="card">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100">
+      {data && <section className="cf-dash-panel" aria-labelledby="active-projects-heading">
+        <div className="cf-panel-head">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">Active Projects</h2>
-            <p className="text-sm text-slate-500">Profitability breakdown</p>
+            <p className="cf-eyebrow">Project portfolio</p>
+            <h2 id="active-projects-heading">Active Projects</h2>
+            <p>Net cash and estimated margin by project.</p>
           </div>
-          <Link to="/projects" className="btn-secondary text-xs">
-            View All <ArrowUpRight className="h-3 w-3" />
-          </Link>
+          <Link to="/projects" className="btn-secondary">View projects <ArrowUpRight size={15} aria-hidden="true" /></Link>
         </div>
-        <div className="divide-y divide-slate-50">
-          {!overview?.projects || overview.projects.length === 0 ? (
-            <div className="px-6 py-10 text-center text-slate-400 text-sm">
-              No active projects. <Link to="/projects" className="text-brand-600 hover:underline">Create one →</Link>
-            </div>
-          ) : (
-            overview.projects.map((p) => {
-              const margin = p.estimated_profit_margin_percent === null ? null : Number(p.estimated_profit_margin_percent)
-              const marginColor =
-                margin === null ? 'text-slate-600 bg-slate-50' : margin >= 40
-                  ? 'text-green-600 bg-green-50'
-                  : margin >= 20
-                  ? 'text-yellow-600 bg-yellow-50'
-                  : 'text-red-600 bg-red-50'
+        {data.projects.length === 0 ? (
+          <div className="cf-dash-empty"><FolderKanban size={22} aria-hidden="true" /><p>No active projects yet.</p><Link to="/projects">Open projects</Link></div>
+        ) : (
+          <ul className="cf-project-list">
+            {data.projects.map((project) => {
+              const margin = project.estimated_profit_margin_percent === null ? null : Number(project.estimated_profit_margin_percent)
+              const marginTone = margin === null ? 'badge-slate' : margin >= 40 ? 'badge-positive' : margin >= 20 ? 'badge-yellow' : 'badge-red'
               return (
-                <div key={p.project_id} className="px-6 py-4 flex items-center gap-4">
-                  <div className="flex-1 min-w-0">
-                    <p className="font-medium text-slate-900 text-sm truncate">{p.project_name}</p>
-                    <p className="text-xs text-slate-500 truncate">{p.client_name}</p>
-                  </div>
-                  <div className="text-right shrink-0">
-                    <p className="text-sm font-semibold text-slate-900">
-                      {formatCurrency(p.net_cash_flow, currency)}
-                    </p>
-                    <p className="text-xs text-slate-400">Net Cash Flow</p>
-                  </div>
-                  <div className={`text-xs font-semibold px-2.5 py-1 rounded-full ${marginColor}`}>
-                    {margin === null ? 'Not applicable' : `${margin.toFixed(1)}%`}
-                  </div>
-                  <Link to={`/projects/${p.project_id}`} className="text-slate-400 hover:text-brand-600">
-                    <ArrowUpRight className="h-4 w-4" />
+                <li key={project.project_id}>
+                  <Link to={`/projects/${project.project_id}`} className="cf-project-row">
+                    <span className="cf-project-icon"><FolderKanban size={19} aria-hidden="true" /></span>
+                    <span className="cf-project-name"><strong>{project.project_name}</strong><small>{project.client_name}</small></span>
+                    <span className="cf-project-totals"><strong className="cf-money">{money(project.net_cash_flow)}</strong><small>Net cash flow</small></span>
+                    <span className={`${marginTone} cf-project-margin`}>{margin === null ? 'Margin not applicable' : `${margin.toFixed(1)}% margin`}</span>
+                    <ArrowUpRight className="cf-project-arrow" size={16} aria-hidden="true" />
                   </Link>
-                </div>
+                </li>
               )
-            })
-          )}
-        </div>
-      </div>
+            })}
+          </ul>
+        )}
+      </section>}
     </div>
   )
 }

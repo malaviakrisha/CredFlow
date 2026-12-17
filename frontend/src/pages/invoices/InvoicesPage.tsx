@@ -1,9 +1,10 @@
+import { WorkspaceHeader, WorkspaceRecords, WorkspaceState, WorkspaceDialog } from '@/components/workspace/Workspace'
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useForm, useFieldArray } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
-import { Plus, FileText, Loader2, Trash2, X } from 'lucide-react'
+import { Plus, FileText, Loader2, Trash2 } from 'lucide-react'
 import { invoicesApi } from '@/api/invoices'
 import { clientsApi } from '@/api/clients'
 import { projectsApi } from '@/api/projects'
@@ -18,7 +19,7 @@ import RecordPaymentModal from './RecordPaymentModal'
 const STATUS_MAP: Record<InvoiceStatus, { label: string; cls: string }> = {
   issued: { label: 'Issued', cls: 'badge-blue' },
   partially_paid: { label: 'Partial', cls: 'badge-yellow' },
-  paid: { label: 'Paid', cls: 'badge-green' },
+  paid: { label: 'Paid', cls: 'badge-positive' },
   overdue: { label: 'Overdue', cls: 'badge-red' },
   cancelled: { label: 'Cancelled', cls: 'badge-slate' },
   draft: { label: 'Draft', cls: 'badge-slate' },
@@ -111,24 +112,18 @@ function CreateInvoiceModal({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto">
-        <div className="sticky top-0 bg-white flex items-center justify-between px-6 py-4 border-b">
-          <h3 className="font-semibold text-slate-900">New Invoice</h3>
-          <button onClick={onClose} className="btn-ghost !p-1"><X className="h-4 w-4" /></button>
-        </div>
-
+    <WorkspaceDialog title="New Invoice" onClose={onClose} size="large" busy={createMutation.isPending}>
         <form onSubmit={handleSubmit(onSubmit)} className="p-6 space-y-5">
           {/* Basic info */}
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="label">Invoice Number *</label>
-              <input {...register('invoice_number')} className="input" />
+              <label className="label" htmlFor="invoices-invoice_number">Invoice Number *</label>
+              <input id="invoices-invoice_number" {...register('invoice_number')} className="input" />
               {errors.invoice_number && <p className="error-text">{errors.invoice_number.message}</p>}
             </div>
             <div>
-              <label className="label">Currency</label>
-              <input {...register('currency')} readOnly className="input" aria-label="Workspace currency" />
+              <label className="label" htmlFor="invoices-currency">Currency</label>
+              <input id="invoices-currency" {...register('currency')} readOnly className="input" aria-label="Workspace currency" />
             </div>
           </div>
 
@@ -141,8 +136,8 @@ function CreateInvoiceModal({ onClose }: { onClose: () => void }) {
               </select>
             </div>
             <div>
-              <label className="label">Project</label>
-              <select {...register('project_id')} className="input">
+              <label className="label" htmlFor="invoices-project_id">Project</label>
+              <select id="invoices-project_id" {...register('project_id')} className="input">
                 <option value="">None</option>
                 {projects.filter(p => p.currency === workspaceCurrency && (!selectedClient || p.client_id === selectedClient)).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
@@ -152,13 +147,13 @@ function CreateInvoiceModal({ onClose }: { onClose: () => void }) {
 
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="label">Issue Date *</label>
-              <input {...register('issue_date')} type="date" className="input" />
+              <label className="label" htmlFor="invoices-issue_date">Issue Date *</label>
+              <input id="invoices-issue_date" {...register('issue_date')} type="date" className="input" />
               {errors.issue_date && <p className="error-text">{errors.issue_date.message}</p>}
             </div>
             <div>
-              <label className="label">Due Date *</label>
-              <input {...register('due_date')} type="date" className="input" />
+              <label className="label" htmlFor="invoices-due_date">Due Date *</label>
+              <input id="invoices-due_date" {...register('due_date')} type="date" className="input" />
               {errors.due_date && <p className="error-text">{errors.due_date.message}</p>}
             </div>
           </div>
@@ -176,7 +171,7 @@ function CreateInvoiceModal({ onClose }: { onClose: () => void }) {
               </button>
             </div>
             <div className="border border-slate-200 rounded-lg overflow-hidden">
-              <table className="w-full text-sm">
+              <table className="w-full min-w-[28rem] text-sm">
                 <thead className="bg-slate-50 text-slate-500 text-xs">
                   <tr>
                     <th className="text-left px-3 py-2 font-medium">Description</th>
@@ -244,8 +239,8 @@ function CreateInvoiceModal({ onClose }: { onClose: () => void }) {
           </div>
 
           <div>
-            <label className="label">Notes</label>
-            <textarea {...register('notes')} className="input" rows={2} placeholder="Payment terms, thank you note…" />
+            <label className="label" htmlFor="invoices-notes">Notes</label>
+            <textarea id="invoices-notes" {...register('notes')} className="input" rows={2} placeholder="Payment terms, thank you note…" />
           </div>
 
           {createMutation.error && (
@@ -260,8 +255,7 @@ function CreateInvoiceModal({ onClose }: { onClose: () => void }) {
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </WorkspaceDialog>
   )
 }
 
@@ -297,24 +291,16 @@ export default function InvoicesPage() {
   ]
 
   return (
-    <div className="p-8 space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">Invoices</h1>
-          <p className="text-slate-500 text-sm mt-1">{invoices.length} invoice{invoices.length !== 1 ? 's' : ''}</p>
-        </div>
-        <button onClick={() => setCreateOpen(true)} className="btn-primary">
-          <Plus className="h-4 w-4" /> New Invoice
-        </button>
-      </div>
+    <div className="workspace-page">
+      <WorkspaceHeader section="Accounts receivable" title="Invoices" description="Track what you billed, what is still owed, and when payments are due." icon={FileText} action={<button onClick={() => setCreateOpen(true)} className="btn-primary">           <Plus className="h-4 w-4" /> New Invoice         </button>} />
 
       {cancelMutation.error ? <p className="error-text" role="alert">{cancelMutation.error.message}</p> : null}
       {/* Status Filter */}
-      <div className="flex gap-2 flex-wrap">
+      <div className="workspace-toolbar" aria-label="Invoice status filter">
         {statusOptions.map(({ value, label }) => (
           <button
             key={value}
-            onClick={() => setStatusFilter(value)}
+            onClick={() => setStatusFilter(value)} aria-pressed={statusFilter === value}
             className={
               statusFilter === value
                 ? 'btn-primary !py-1.5 !text-xs'
@@ -327,52 +313,50 @@ export default function InvoicesPage() {
       </div>
 
       {isLoading ? (
-        <div className="flex justify-center py-16"><Loader2 className="h-8 w-8 animate-spin text-brand-600" /></div>
+        <WorkspaceState kind="loading" title="Loading invoices…" />
       ) : isError ? (
-        <div className="card p-5" role="alert">Could not load invoices. <button onClick={() => void refetch()}>Retry</button></div>
+        <WorkspaceState kind="error" title="Could not load invoices." description="Check your connection and try again."
+          action={<button type="button" className="btn-secondary" onClick={() => void refetch()}>Try again</button>} />
       ) : invoices.length === 0 ? (
-        <div className="card py-16 flex flex-col items-center text-slate-400 gap-3">
-          <FileText className="h-12 w-12 opacity-30" />
-          <p className="text-sm">No invoices found.</p>
-        </div>
+        <WorkspaceState kind="empty" title="No invoices found." description="Add a record or try another filter." icon={FileText} />
       ) : (
-        <div className="card overflow-hidden">
-          <table className="w-full text-sm">
-            <thead className="bg-slate-50 text-slate-500 text-xs">
-              <tr>
-                <th className="text-left px-6 py-3 font-medium">Invoice #</th>
-                <th className="text-left px-4 py-3 font-medium">Client / Project</th>
-                <th className="text-left px-4 py-3 font-medium">Issue Date</th>
-                <th className="text-left px-4 py-3 font-medium">Due Date</th>
-                <th className="text-right px-4 py-3 font-medium">Total</th>
-                <th className="text-right px-4 py-3 font-medium">Outstanding</th>
-                <th className="text-center px-4 py-3 font-medium">Status</th>
-                <th className="px-4 py-3"></th>
+        <WorkspaceRecords title="Invoices register" meta={invoices.length + (invoices.length === 1 ? " record" : " records")}>
+          <table className="workspace-table" role="table" aria-label="Invoices register">
+            <thead role="rowgroup" className="bg-slate-50 text-slate-500 text-xs">
+              <tr role="row">
+                <th role="columnheader" scope="col" className="text-left px-6 py-3 font-medium">Invoice #</th>
+                <th role="columnheader" scope="col" className="text-left px-4 py-3 font-medium">Client / Project</th>
+                <th role="columnheader" scope="col" className="text-left px-4 py-3 font-medium">Issue Date</th>
+                <th role="columnheader" scope="col" className="text-left px-4 py-3 font-medium">Due Date</th>
+                <th role="columnheader" scope="col" className="text-right px-4 py-3 font-medium">Total</th>
+                <th role="columnheader" scope="col" className="text-right px-4 py-3 font-medium">Outstanding</th>
+                <th role="columnheader" scope="col" className="text-center px-4 py-3 font-medium">Status</th>
+                <th role="columnheader" scope="col" className="px-4 py-3"><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-50">
+            <tbody role="rowgroup" className="divide-y divide-slate-50">
               {invoices.map((inv) => {
                 const derived = inv.derived_status.toLowerCase() as InvoiceStatus
                 const st = STATUS_MAP[derived]
                 return (
-                  <tr key={inv.id} className="hover:bg-slate-50">
-                    <td className="px-6 py-4 font-medium text-slate-900">{inv.invoice_number}</td>
-                    <td className="px-4 py-4">
+                  <tr role="row" key={inv.id} className="hover:bg-slate-50">
+                    <td role="cell" data-label="Invoice" className="px-6 py-4 font-medium text-slate-900">{inv.invoice_number}</td>
+                    <td role="cell" data-label="Client / project" className="px-4 py-4">
                       <p className="text-slate-800">{inv.client_name ?? '—'}</p>
                       <p className="text-xs text-slate-400">{inv.project_name ?? ''}</p>
                     </td>
-                    <td className="px-4 py-4 text-slate-600">{formatDate(inv.issue_date)}</td>
-                    <td className="px-4 py-4 text-slate-600">{formatDate(inv.due_date)}</td>
-                    <td className="px-4 py-4 text-right font-semibold text-slate-900">
+                    <td role="cell" data-label="Issued" className="px-4 py-4 text-slate-600">{formatDate(inv.issue_date)}</td>
+                    <td role="cell" data-label="Due" className="px-4 py-4 text-slate-600">{formatDate(inv.due_date)}</td>
+                    <td role="cell" data-label="Total" className="px-4 py-4 text-right font-semibold text-slate-900">
                       {formatCurrency(inv.total_amount, inv.currency ?? currency)}
                     </td>
-                    <td className="px-4 py-4 text-right text-slate-700">
+                    <td role="cell" data-label="Outstanding" className="px-4 py-4 text-right text-slate-700">
                       {formatCurrency(inv.amount_due, inv.currency ?? currency)}
                     </td>
-                    <td className="px-4 py-4 text-center">
+                    <td role="cell" data-label="Status" className="px-4 py-4 text-center">
                       <span className={st?.cls ?? 'badge-slate'}>{st?.label ?? inv.derived_status}</span>
                     </td>
-                    <td className="px-4 py-4">
+                    <td role="cell" data-label="Action" className="px-4 py-4">
                       <div className="flex gap-1">
                         {inv.status === 'issued' && (minorUnits(inv.amount_due) ?? 0n) > 0n && (
                           <button
@@ -397,7 +381,7 @@ export default function InvoicesPage() {
               })}
             </tbody>
           </table>
-        </div>
+        </WorkspaceRecords>
       )}
 
       {createOpen && <CreateInvoiceModal onClose={() => setCreateOpen(false)} />}

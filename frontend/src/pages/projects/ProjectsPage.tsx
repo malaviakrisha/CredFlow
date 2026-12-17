@@ -1,9 +1,10 @@
+import { WorkspaceHeader, WorkspaceRecords, WorkspaceState, WorkspaceDialog } from '@/components/workspace/Workspace'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
-import { Plus, FolderKanban, Loader2, ArrowLeft, TrendingUp, TrendingDown } from 'lucide-react'
+import { Plus, FolderKanban, Loader2, ArrowLeft, Pencil, TrendingUp, TrendingDown } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
 import { projectsApi } from '@/api/projects'
 import { clientsApi } from '@/api/clients'
@@ -22,7 +23,7 @@ const STATUS_LABELS: Record<ProjectStatus, string> = {
 const STATUS_COLORS: Record<ProjectStatus, string> = {
   draft: 'badge-slate',
   active: 'badge-blue',
-  completed: 'badge-green',
+  completed: 'badge-positive',
   on_hold: 'badge-yellow',
   cancelled: 'badge-slate',
 }
@@ -101,12 +102,7 @@ function ProjectModal({ project, onClose }: { project?: Project; onClose: () => 
   }
 
   return (
-    <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between px-6 py-4 border-b">
-          <h3 className="font-semibold">{isEdit ? 'Edit Project' : 'New Project'}</h3>
-          <button onClick={onClose} className="btn-ghost !p-1">✕</button>
-        </div>
+    <WorkspaceDialog title={isEdit ? 'Edit Project' : 'New Project'} onClose={onClose} size="medium" busy={isPending}>
         <form onSubmit={handleSubmit(onSubmit)} className="p-6 space-y-4">
           <div>
             <label className="label">Client *</label>
@@ -134,18 +130,18 @@ function ProjectModal({ project, onClose }: { project?: Project; onClose: () => 
             )}
           </div>
           <div>
-            <label className="label">Project Name *</label>
-            <input {...register('name')} className="input" placeholder="Website Redesign" />
+            <label className="label" htmlFor="projects-name">Project Name *</label>
+            <input id="projects-name" {...register('name')} className="input" placeholder="Website Redesign" />
             {errors.name && <p className="error-text">{errors.name.message}</p>}
           </div>
           <div>
-            <label className="label">Description</label>
-            <textarea {...register('description')} className="input" rows={2} />
+            <label className="label" htmlFor="projects-description">Description</label>
+            <textarea id="projects-description" {...register('description')} className="input" rows={2} />
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="label">Contract Value *</label>
-              <input {...register('contract_value')} inputMode="decimal" className="input" placeholder="50000" />
+              <label className="label" htmlFor="projects-contract_value">Contract Value *</label>
+              <input id="projects-contract_value" {...register('contract_value')} inputMode="decimal" className="input" placeholder="50000" />
               {errors.contract_value && <p className="error-text">{errors.contract_value.message}</p>}
             </div>
             <div>
@@ -155,14 +151,14 @@ function ProjectModal({ project, onClose }: { project?: Project; onClose: () => 
             </div>
           </div>
           <div>
-            <label className="label">Estimated remaining costs</label>
-            <input {...register('estimated_remaining_costs')} inputMode="decimal" className="input" placeholder="0.00" />
+            <label className="label" htmlFor="projects-estimated_remaining_costs">Estimated remaining costs</label>
+            <input id="projects-estimated_remaining_costs" {...register('estimated_remaining_costs')} inputMode="decimal" className="input" placeholder="0.00" />
             <p className="text-xs text-slate-500 mt-1">Future costs for the profit estimate; not money already spent.</p>
             {errors.estimated_remaining_costs && <p className="error-text">{errors.estimated_remaining_costs.message}</p>}
           </div>
           <div>
-            <label className="label">Status</label>
-            <select {...register('status')} className="input">
+            <label className="label" htmlFor="projects-status">Status</label>
+            <select id="projects-status" {...register('status')} className="input">
               {Object.entries(STATUS_LABELS).map(([v, l]) => (
                 <option key={v} value={v}>{l}</option>
               ))}
@@ -170,12 +166,12 @@ function ProjectModal({ project, onClose }: { project?: Project; onClose: () => 
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="label">Start Date</label>
-              <input {...register('start_date')} type="date" className="input" />
+              <label className="label" htmlFor="projects-start_date">Start Date</label>
+              <input id="projects-start_date" {...register('start_date')} type="date" className="input" />
             </div>
             <div>
-              <label className="label">End Date</label>
-              <input {...register('end_date')} type="date" className="input" />
+              <label className="label" htmlFor="projects-end_date">End Date</label>
+              <input id="projects-end_date" {...register('end_date')} type="date" className="input" />
               {errors.end_date && <p className="error-text">{errors.end_date.message}</p>}
             </div>
           </div>
@@ -188,8 +184,7 @@ function ProjectModal({ project, onClose }: { project?: Project; onClose: () => 
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </WorkspaceDialog>
   )
 }
 
@@ -205,35 +200,22 @@ export default function ProjectsPage() {
   })
 
   return (
-    <div className="p-8 space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">Projects</h1>
-          <p className="text-slate-500 text-sm mt-1">{isError ? 'Project list unavailable' : projects.length + (projects.length === 1 ? ' project' : ' projects')}</p>
-        </div>
-        <button onClick={() => { setEditProject(undefined); setModalOpen(true) }} className="btn-primary">
-          <Plus className="h-4 w-4" /> New Project
-        </button>
-      </div>
+    <div className="workspace-page">
+      <WorkspaceHeader section="Work portfolio" title="Projects" description="See each contract, its client, and how the work is progressing." icon={FolderKanban} action={<button onClick={() => { setEditProject(undefined); setModalOpen(true) }} className="btn-primary">           <Plus className="h-4 w-4" /> New Project         </button>} />
 
       {isLoading ? (
-        <div className="flex justify-center py-16"><Loader2 className="h-8 w-8 animate-spin text-brand-600" /></div>
+        <WorkspaceState kind="loading" title="Loading projects…" />
       ) : isError ? (
-        <div className="card p-6" role="alert">
-          <p>{getApiErrorMessage(error, 'Could not load projects.')}</p>
-          <button type="button" className="btn-secondary mt-3" onClick={() => void refetch()}>Try again</button>
-        </div>
+        <WorkspaceState kind="error" title="Could not load projects." description={getApiErrorMessage(error, 'Could not load projects.')}
+          action={<button type="button" className="btn-secondary" onClick={() => void refetch()}>Try again</button>} />
       ) : projects.length === 0 ? (
-        <div className="card py-16 flex flex-col items-center text-slate-400 gap-3">
-          <FolderKanban className="h-12 w-12 opacity-30" />
-          <p className="text-sm">No projects yet. Create your first project!</p>
-        </div>
+        <WorkspaceState kind="empty" title="No projects found." description="Add a record or try another filter." icon={FolderKanban} />
       ) : (
-        <div className="card divide-y divide-slate-50">
+        <WorkspaceRecords title="Projects register" meta={projects.length + (projects.length === 1 ? " record" : " records")}>
           {projects.map((p) => (
-            <div key={p.id} className="flex items-center gap-4 px-6 py-4">
+            <div key={p.id} className="workspace-list-row">
               <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Link to={`/projects/${p.id}`} className="font-medium text-slate-900 text-sm hover:text-brand-600">
                     {p.name}
                   </Link>
@@ -241,21 +223,18 @@ export default function ProjectsPage() {
                 </div>
                 <p className="text-xs text-slate-500">{p.client_name ?? '—'}</p>
               </div>
-              <div className="text-right shrink-0">
+              <div className="workspace-number">
                 <p className="text-sm font-semibold text-slate-900">
                   {formatCurrency(p.contract_value, p.currency ?? currency)}
                 </p>
-                <p className="text-xs text-slate-400">Contract Value</p>
+                <p className="text-xs workspace-muted">Contract value · Starts {formatDate(p.start_date)}</p>
               </div>
-              <div className="text-xs text-slate-400 shrink-0">
-                {formatDate(p.start_date)}
-              </div>
-              <button onClick={() => { setEditProject(p); setModalOpen(true) }} aria-label={`Edit project ${p.name}`} className="btn-ghost !p-2">
-                ✎
+              <button onClick={() => { setEditProject(p); setModalOpen(true) }} aria-label={`Edit project ${p.name}`} className="workspace-icon-action">
+                <Pencil size={17} aria-hidden="true" />
               </button>
             </div>
           ))}
-        </div>
+        </WorkspaceRecords>
       )}
 
       {modalOpen && <ProjectModal project={editProject} onClose={() => setModalOpen(false)} />}
@@ -275,14 +254,12 @@ export function ProjectDetailPage() {
     enabled: !!id,
   })
 
-  if (isLoading) return <div className="flex justify-center py-16"><Loader2 className="h-8 w-8 animate-spin text-brand-600" /></div>
-  if (isError) return (
-    <div className="p-8" role="alert">
-      <p>{getApiErrorMessage(error, 'Could not load this project.')}</p>
-      <button type="button" className="btn-secondary mt-3" onClick={() => void refetch()}>Try again</button>
-    </div>
-  )
-  if (!project) return <div className="p-8 text-slate-500">Project not found.</div>
+  if (isLoading) return <div className="workspace-page"><WorkspaceState kind="loading" title="Loading project…" /></div>
+  if (isError) return <div className="workspace-page"><WorkspaceState kind="error" title="Could not load this project."
+      description={getApiErrorMessage(error, 'Check your connection and try again.')}
+      action={<button type="button" className="btn-secondary" onClick={() => void refetch()}>Try again</button>} /></div>
+  if (!project) return <div className="workspace-page"><WorkspaceState kind="empty" title="Project not found." icon={FolderKanban}
+    action={<Link to="/projects" className="btn-secondary">Back to projects</Link>} /></div>
 
   const margin = project.estimated_profit_margin_percent
   const isPositive = margin === null || Number(margin) >= 0
@@ -290,7 +267,7 @@ export function ProjectDetailPage() {
   const metrics = [
     { label: 'Contract Value', value: project.contract_value, color: 'text-slate-900' },
     { label: 'Total Invoiced', value: project.total_invoiced, color: 'text-brand-700' },
-    { label: 'Total Received', value: project.total_received, color: 'text-green-700' },
+    { label: 'Total Received', value: project.total_received, color: 'text-blue-800' },
     { label: 'Costs Incurred', value: project.costs_incurred, color: 'text-orange-600' },
     { label: 'Costs Paid', value: project.costs_paid, color: 'text-orange-700' },
     { label: 'Outstanding Invoices', value: project.outstanding_invoices, color: 'text-slate-900' },
@@ -298,41 +275,32 @@ export function ProjectDetailPage() {
       ? [{ label: 'Disputed Balance', value: project.disputed_balance, color: 'text-amber-700' }] : []),
     { label: 'Estimated Remaining Costs', value: project.estimated_remaining_costs, color: 'text-slate-900' },
     { label: 'Estimated Profit', value: project.estimated_total_profit, color: 'text-slate-900' },
-    { label: 'Net Cash Flow', value: project.net_cash_flow, color: parseFloat(project.net_cash_flow) >= 0 ? 'text-green-700' : 'text-red-600' },
+    { label: 'Net Cash Flow', value: project.net_cash_flow, color: parseFloat(project.net_cash_flow) >= 0 ? 'text-blue-800' : 'text-red-600' },
   ]
 
   return (
-    <div className="p-8 space-y-6">
-      <div className="flex items-center gap-3">
-        <Link to="/projects" className="btn-ghost !p-2">
-          <ArrowLeft className="h-4 w-4" />
-        </Link>
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">{project.name}</h1>
-          <p className="text-slate-500 text-sm">{project.client_name ?? '—'}</p>
-        </div>
-        <span className={`ml-auto ${STATUS_COLORS[project.status as ProjectStatus]}`}>
-          {STATUS_LABELS[project.status as ProjectStatus]}
-        </span>
-      </div>
-
+    <div className="workspace-page">
+      <Link to="/projects" className="btn-secondary w-fit"><ArrowLeft size={16} aria-hidden="true" /> Back to projects</Link>
+      <WorkspaceHeader section="Project ledger" title={project.name} icon={FolderKanban}
+        description={(project.client_name ?? 'Client not listed') + ' · ' + project.currency}
+        meta={STATUS_LABELS[project.status as ProjectStatus]} />
       {/* Margin Banner */}
-      <div className={`card p-6 flex items-center gap-4 ${isPositive ? 'border-green-200' : 'border-red-200'}`}>
-        {isPositive ? <TrendingUp className="h-8 w-8 text-green-600" /> : <TrendingDown className="h-8 w-8 text-red-600" />}
+      <div className={`card p-6 flex items-center gap-4 ${isPositive ? 'border-blue-200' : 'border-red-200'}`}>
+        {isPositive ? <TrendingUp className="h-8 w-8 text-blue-700" /> : <TrendingDown className="h-8 w-8 text-red-600" />}
         <div>
           <p className="text-sm text-slate-500">Estimated Profit Margin</p>
-          <p className={`text-3xl font-bold ${isPositive ? 'text-green-600' : 'text-red-600'}`}>
+          <p className={`text-3xl font-bold ${isPositive ? 'text-blue-700' : 'text-red-600'}`}>
             {margin === null ? 'Not available' : margin + '%'}
           </p>
         </div>
       </div>
 
       {/* Metrics Grid */}
-      <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 min-[420px]:grid-cols-2 xl:grid-cols-3 gap-3">
         {metrics.map(({ label, value, color }) => (
-          <div key={label} className="card p-5">
+          <div key={label} className="card min-w-0 rounded-2xl p-4">
             <p className="text-xs text-slate-500 mb-1">{label}</p>
-            <p className={`text-xl font-bold ${color}`}>
+            <p className={`workspace-number text-xl font-bold break-words ${color}`}>
               {formatCurrency(value, project.currency ?? currency)}
             </p>
           </div>

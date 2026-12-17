@@ -1,6 +1,7 @@
+import { WorkspaceDialog } from '@/components/workspace/Workspace'
 import { useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { X, Loader2 } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 import { expensesApi } from '@/api/expenses'
 import type { Expense } from '@/types'
 import { formatCurrency, localDateInputValue, generateIdempotencyKey } from '@/utils/format'
@@ -43,13 +44,7 @@ export default function RecordExpensePaymentModal({ expense, onClose }: Props) {
   const isOverpaid = amtNum > outstandingNum
 
   return (
-    <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-xl w-full max-w-md">
-        <div className="flex items-center justify-between px-6 py-4 border-b">
-          <h3 className="font-semibold text-slate-900">Record Outgoing Cash Disbursement</h3>
-          <button onClick={onClose} className="btn-ghost !p-1"><X className="h-4 w-4" /></button>
-        </div>
-
+    <WorkspaceDialog title="Record Outgoing Cash Disbursement" onClose={onClose} size="small" description="Record an actual payment against this vendor expense." busy={paymentMutation.isPending}>
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
           <div className="bg-slate-50 p-4 rounded-lg space-y-1 text-sm">
             <div className="flex justify-between">
@@ -107,8 +102,7 @@ export default function RecordExpensePaymentModal({ expense, onClose }: Props) {
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </WorkspaceDialog>
   )
 }
 

@@ -1,16 +1,22 @@
 import { useQuery } from '@tanstack/react-query'
-import { Lightbulb } from 'lucide-react'
-import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { Activity, ChevronDown, CircleAlert, Lightbulb, ScanLine } from 'lucide-react'
+import { Bar, CartesianGrid, ComposedChart, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { analyticsApi } from '@/api/analytics'
 import { getApiErrorMessage } from '@/api/client'
 import type { CashFlowData, ForecastResponse } from '@/types'
 import { formatCurrency, formatDate, localDateInputValue } from '@/utils/format'
 
+function periodLabel(period: string, year = false) {
+  const [y, m] = period.split('-').map(Number)
+  return y && m ? new Intl.DateTimeFormat('en-GB', { month: 'short', ...(year ? { year: 'numeric' } : {}), timeZone: 'UTC' }).format(new Date(Date.UTC(y, m - 1))) : period
+}
+
 function ReadError({ subject, error, retry }: { subject: string; error: unknown; retry: () => void }) {
   return (
-    <div role="alert" className="mt-3 rounded-md border border-rose-300 bg-white p-3 text-sm text-rose-800">
-      <p>{getApiErrorMessage(error, `Could not load ${subject}.`)}</p>
-      <button type="button" className="mt-2 font-semibold underline" onClick={retry}>Retry {subject}</button>
+    <div role="alert" className="cf-analytics-error">
+      <CircleAlert size={17} aria-hidden="true" />
+      <div><p>{getApiErrorMessage(error, `Could not load ${subject}.`)}</p>
+      <button type="button" onClick={retry}>Retry {subject}</button></div>
     </div>
   )
 }
@@ -21,65 +27,66 @@ export function FinancialInsightsSection() {
     queryKey: ['analytics', 'insights', referenceDate],
     queryFn: () => analyticsApi.insights({ reference_date: referenceDate }),
   })
-  if (query.isPending) return <p role="status" className="text-sm text-slate-700">Loading financial insights…</p>
-  if (query.isError) return <ReadError subject="insights" error={query.error} retry={() => { void query.refetch() }} />
-  const { insights, total_insights, as_of_date } = query.data
   return (
-    <section aria-labelledby="financial-insights-heading" className="space-y-3">
-      <h2 id="financial-insights-heading" className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-        <Lightbulb aria-hidden="true" className="h-4 w-4 text-amber-600" />
-        Financial insights ({total_insights})
-      </h2>
-      <p className="text-xs text-slate-600">Based on records through {formatDate(as_of_date)}.</p>
-      {insights.length === 0 ? (
-        <p className="text-sm text-slate-700">No alerts from the records in this workspace.</p>
+    <section aria-labelledby="financial-insights-heading" className="cf-dash-panel">
+      <div className="cf-panel-head">
+        <div>
+          <p className="cf-eyebrow">Attention needed</p>
+          <h2 id="financial-insights-heading">Financial insights{query.data && <span className="cf-insight-count">{query.data.total_insights}</span>}</h2>
+          {query.data && <p>Based on records through {formatDate(query.data.as_of_date)}.</p>}
+        </div>
+        <span className="cf-panel-icon"><Lightbulb size={19} aria-hidden="true" /></span>
+      </div>
+      {query.isPending && <p role="status" className="cf-analytics-state">Loading financial insights…</p>}
+      {query.isError && <ReadError subject="insights" error={query.error} retry={() => { void query.refetch() }} />}
+      {query.data && (query.data.insights.length === 0 ? (
+        <p className="cf-analytics-state">No alerts from the records in this workspace.</p>
       ) : (
-        <ul className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {insights.map((insight) => (
-            <li key={insight.id} className="card border-l-4 border-l-amber-500 p-4">
-              <p className="mb-2 text-xs font-medium uppercase text-slate-600">{insight.severity}</p>
-              <h3 className="font-semibold text-slate-900">{insight.title}</h3>
-              <p className="mt-1 text-sm text-slate-700">{insight.message}</p>
-              <p className="mt-2 text-sm text-slate-800">{insight.action_suggestion}</p>
+        <ul className="cf-insight-list">
+          {query.data.insights.map((insight) => (
+            <li key={insight.id} className="cf-insight">
+              <p className={`cf-insight-status cf-insight-${insight.severity}`}>{insight.severity}</p>
+              <h3>{insight.title}</h3>
+              <p>{insight.message}</p>
+              <p className="cf-insight-action">{insight.action_suggestion}</p>
             </li>
           ))}
         </ul>
-      )}
+      ))}
     </section>
   )
 }
 
 function Forecast({ data }: { data: ForecastResponse }) {
   return (
-    <div className="space-y-3">
-      <p className="text-sm text-slate-200">{data.message}</p>
+    <div className="cf-forecast-body">
+      <p className="cf-forecast-month">{periodLabel(data.target_period, true)} estimate</p>
       {data.has_sufficient_data ? (
         <>
-          <p className="text-2xl font-semibold text-white">
-            {formatCurrency(data.predicted_receipts, data.currency)}
-            <span className="ml-2 text-sm font-normal text-slate-200">estimated receipts for {data.target_period}</span>
-          </p>
+          <p className="cf-forecast-value cf-money">{formatCurrency(data.predicted_receipts, data.currency)}</p>
           {data.variability_low !== null && data.variability_high !== null && (
-            <p className="text-sm text-slate-200">
-              Historical variability band: {formatCurrency(data.variability_low, data.currency)} to{' '}
-              {formatCurrency(data.variability_high, data.currency)}. This is not a guaranteed range.
-            </p>
+            <div className="cf-forecast-range">
+              <p>Historical variability</p>
+              <strong className="cf-money">{formatCurrency(data.variability_low, data.currency)} to {formatCurrency(data.variability_high, data.currency)}</strong>
+              <p>This is not a guaranteed range.</p>
+            </div>
           )}
         </>
       ) : (
-        <p className="font-medium text-amber-200">Not enough history to estimate {data.target_period}.</p>
+        <p className="cf-forecast-insufficient">Not enough history to estimate receipts.</p>
       )}
-      <dl className="grid grid-cols-1 gap-2 sm:grid-cols-3" aria-label="Forecast inputs">
+      <dl className="cf-forecast-inputs" aria-label="Forecast inputs">
         {data.required_periods.map((month) => {
           const entry = data.monthly_history.find((item) => item.period === month)
           return (
-            <div key={month} className="rounded-md border border-slate-600 p-2">
-              <dt className="text-xs text-slate-200">{month}</dt>
-              <dd className="text-sm text-white">{entry ? formatCurrency(entry.amount, data.currency) : 'Not tracked'}</dd>
+            <div key={month}>
+              <dt>{periodLabel(month, true)}</dt>
+              <dd className="cf-money">{entry ? formatCurrency(entry.amount, data.currency) : 'Not tracked'}</dd>
             </div>
           )
         })}
       </dl>
+      <p className="cf-forecast-message">{data.message}</p>
     </div>
   )
 }
@@ -93,30 +100,38 @@ function CashFlow({ data }: { data: CashFlowData }) {
   }))
   const hasActivity = points.some((point) => point['Cash received'] !== 0 || point['Costs paid'] !== 0)
   return (
-    <div className="space-y-4">
-      <p className="text-sm text-slate-700">
-        {formatDate(data.period_start)} to {formatDate(data.as_of_date)} · {data.currency}
+    <div className="cf-cash-body">
+      <p className="cf-cash-dates">
+        {formatDate(data.period_start)} to {formatDate(data.as_of_date)} · {data.currency}{data.entries.some((entry) => entry.is_partial) && ' · Month to date for latest month'}
       </p>
       {hasActivity ? (
-        <div aria-hidden="true">
-          <ResponsiveContainer width="100%" height={260}>
-            <BarChart data={points} barCategoryGap="22%">
-              <CartesianGrid strokeDasharray="3 3" stroke="#cbd5e1" />
-              <XAxis dataKey="period" tick={{ fontSize: 11, fill: '#334155' }} />
-              <YAxis tick={{ fontSize: 11, fill: '#334155' }} width={70}
-                tickFormatter={(value: number) => new Intl.NumberFormat('en-IN', { notation: 'compact' }).format(value)} />
-              <Tooltip formatter={(value: number, label: string) => [formatCurrency(value, data.currency), label]} />
-              <Legend />
-              <Bar dataKey="Cash received" fill="#15803d" isAnimationActive={false} />
-              <Bar dataKey="Costs paid" fill="#c2410c" isAnimationActive={false} />
-              <Bar dataKey="Net cash flow" fill="#0369a1" isAnimationActive={false} />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
+        <>
+          <div aria-hidden="true" className="cf-chart">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+              <ComposedChart data={points} margin={{ top: 16, right: 8, bottom: 0, left: -6 }} barCategoryGap="22%" accessibilityLayer={false}>
+                <defs><pattern id="cf-chart-costs" width="5" height="5" patternUnits="userSpaceOnUse">
+                  <rect width="5" height="5" fill="#a0672a" /><path d="M-1 1 1-1m-2 7 7-7M4 6l2-2" stroke="#f5d5ac" strokeWidth="1.15" />
+                </pattern></defs>
+                <CartesianGrid vertical={false} strokeDasharray="4 4" stroke="#d6e0f0" />
+                <XAxis dataKey="period" tickFormatter={(period: string) => periodLabel(period)} axisLine={false} tickLine={false} tickMargin={9} interval={0} tick={{ fontSize: 11, fill: '#283b5c' }} />
+                <YAxis tickLine={false} axisLine={false} tick={{ fontSize: 10, fill: '#283b5c' }} width={42}
+                  tickFormatter={(value: number) => new Intl.NumberFormat('en-IN', { notation: 'compact' }).format(value)} />
+                <ReferenceLine y={0} stroke="#6b7d9b" strokeWidth={1.25} />
+                <Tooltip labelFormatter={(period) => periodLabel(String(period), true)} formatter={(value: number, label: string) => [formatCurrency(value, data.currency), label]} contentStyle={{ borderColor: '#d6e0f0', borderRadius: 10, fontSize: 12 }} />
+                <Bar dataKey="Cash received" fill="#304fcf" maxBarSize={28} radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                <Bar dataKey="Costs paid" fill="url(#cf-chart-costs)" stroke="#8d5f32" strokeWidth={0.7} maxBarSize={28} radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                <Line dataKey="Net cash flow" stroke="#152b41" strokeWidth={2.2} dot={{ r: 3, fill: '#f0f4ff', strokeWidth: 1.7 }} isAnimationActive={false} />
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+          <ul className="cf-chart-key" aria-label="Chart key"><li className="cf-key-in">Cash received</li><li className="cf-key-out">Costs paid</li><li className="cf-key-net">Net cash flow</li></ul>
+        </>
       ) : (
-        <p className="rounded border border-slate-200 p-3 text-sm text-slate-700">No cash was recorded in this period.</p>
+        <p className="cf-analytics-state">No cash was recorded in this period.</p>
       )}
-      <div className="overflow-x-auto">
+      <details className="cf-chart-details">
+        <summary><span>Monthly breakdown</span><ChevronDown size={15} aria-hidden="true" /></summary>
+        <div className="cf-chart-table-scroll" role="region" aria-label="Scrollable monthly breakdown" tabIndex={0}>
         <table className="w-full text-sm">
           <caption className="sr-only">Monthly cash flow, in {data.currency}</caption>
           <thead>
@@ -131,7 +146,7 @@ function CashFlow({ data }: { data: CashFlowData }) {
             {data.entries.map((entry) => (
               <tr key={entry.period} className="border-b text-slate-800">
                 <th scope="row" className="whitespace-nowrap p-2 text-left font-medium">
-                  {entry.period}{entry.is_partial && <span className="ml-1 text-xs text-slate-600">(month to date)</span>}
+                  {periodLabel(entry.period, true)}{entry.is_partial && <span className="ml-1 text-xs text-slate-600">(month to date)</span>}
                 </th>
                 <td className="p-2 text-right">{formatCurrency(entry.cash_received, data.currency)}</td>
                 <td className="p-2 text-right">{formatCurrency(entry.costs_paid, data.currency)}</td>
@@ -148,7 +163,8 @@ function CashFlow({ data }: { data: CashFlowData }) {
             </tr>
           </tfoot>
         </table>
-      </div>
+        </div>
+      </details>
     </div>
   )
 }
@@ -164,27 +180,29 @@ export function CashAnalyticsSection() {
     queryFn: () => analyticsApi.cashFlow({ months: 6, reference_date: referenceDate }),
   })
   return (
-    <>
-      <section aria-labelledby="receipt-forecast-heading" className="rounded-xl bg-slate-900 p-6 text-white">
-        <h2 id="receipt-forecast-heading" className="mb-3 text-base font-semibold">Three-month receipts forecast</h2>
-        {forecast.isPending ? (
-          <p role="status">Loading forecast…</p>
-        ) : forecast.isError ? (
-          <ReadError subject="forecast" error={forecast.error} retry={() => { void forecast.refetch() }} />
-        ) : (
-          <Forecast data={forecast.data} />
-        )}
-      </section>
-      <section aria-labelledby="cash-flow-heading" className="card p-6">
-        <h2 id="cash-flow-heading" className="mb-3 text-base font-semibold text-slate-900">Cash flow (6 months)</h2>
+    <div className="cf-analytics-grid">
+      <section aria-labelledby="cash-flow-heading" className="cf-dash-panel cf-cash-panel">
+        <div className="cf-panel-head">
+          <div><p className="cf-eyebrow">In & out</p><h2 id="cash-flow-heading">Cash flow <span>(6 months)</span></h2></div>
+          <span className="cf-panel-icon"><Activity size={19} aria-hidden="true" /></span>
+        </div>
         {cashFlow.isPending ? (
-          <p role="status">Loading cash flow…</p>
+          <p role="status" className="cf-analytics-state">Loading cash flow…</p>
         ) : cashFlow.isError ? (
           <ReadError subject="cash flow" error={cashFlow.error} retry={() => { void cashFlow.refetch() }} />
-        ) : (
-          <CashFlow data={cashFlow.data} />
-        )}
+        ) : <CashFlow data={cashFlow.data} />}
       </section>
-    </>
+      <section aria-labelledby="receipt-forecast-heading" className="cf-dash-panel cf-forecast">
+        <div className="cf-panel-head">
+          <div><p className="cf-eyebrow">Look ahead</p><h2 id="receipt-forecast-heading">Receipts forecast</h2><p>Three completed months as inputs</p></div>
+          <span className="cf-panel-icon"><ScanLine size={19} aria-hidden="true" /></span>
+        </div>
+        {forecast.isPending ? (
+          <p role="status" className="cf-analytics-state">Loading forecast…</p>
+        ) : forecast.isError ? (
+          <ReadError subject="forecast" error={forecast.error} retry={() => { void forecast.refetch() }} />
+        ) : <Forecast data={forecast.data} />}
+      </section>
+    </div>
   )
 }

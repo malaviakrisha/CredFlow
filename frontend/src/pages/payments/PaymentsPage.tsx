@@ -1,6 +1,7 @@
+import { WorkspaceHeader, WorkspaceRecords, WorkspaceState } from '@/components/workspace/Workspace'
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { CreditCard, RotateCcw, Loader2 } from 'lucide-react'
+import { CreditCard, RotateCcw } from 'lucide-react'
 import { paymentsApi } from '@/api/payments'
 import type { Payment } from '@/types'
 import { formatCurrency, formatDate } from '@/utils/format'
@@ -33,73 +34,63 @@ export default function PaymentsPage() {
   }
 
   return (
-    <div className="p-8 space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">Payments</h1>
-          <p className="text-slate-500 text-sm mt-1">
-            Incoming client payment transactions & invoice allocation audit
-          </p>
-        </div>
-      </div>
+    <div className="workspace-page">
+      <WorkspaceHeader section="Cash ledger" title="Payments" description="Review incoming receipts and see how each one was allocated to invoices." icon={CreditCard} />
 
       {reverseMutation.error ? <p role="alert" className="error-text">{reverseMutation.error.message}</p> : null}
-      {selected ? <section className="card p-5 space-y-2" aria-label="Receipt details">
-        <button className="btn-secondary" onClick={() => setSelected(null)}>Close details</button>
-        {detail.isLoading ? <p>Loading receipt…</p> : detail.isError ? <p role="alert">Could not load receipt details.</p> : detail.data ? <>
+      {selected ? <section className="card rounded-[1.15rem] p-4 sm:p-6 space-y-3" aria-label="Receipt details">
+        <div className="flex flex-wrap justify-between items-center gap-2"><h2 className="font-semibold">Receipt allocation details</h2>
+          <button type="button" className="btn-secondary" onClick={() => setSelected(null)}>Close details</button></div>
+        {detail.isLoading ? <p role="status">Loading receipt…</p> : detail.isError ? <div role="alert">Could not load receipt details. <button type="button" className="btn-secondary" onClick={() => void detail.refetch()}>Try again</button></div> : detail.data ? <>
           <p>Allocated: {formatCurrency(detail.data.allocated_total, detail.data.currency)}; Unallocated: {formatCurrency(detail.data.unallocated_amount, detail.data.currency)}</p>
           <ul>{detail.data.allocations?.map(a => <li key={a.invoice_id}>{a.invoice_number ?? a.invoice_id}: {formatCurrency(a.allocated_amount, detail.data.currency)}</li>)}</ul>
         </> : null}
       </section> : null}
       {isLoading ? (
-        <div className="flex justify-center py-16">
-          <Loader2 className="h-8 w-8 animate-spin text-brand-600" />
-        </div>
+        <WorkspaceState kind="loading" title="Loading receipts…" />
       ) : isError ? (
-        <div className="card p-5" role="alert">Could not load receipts. <button onClick={() => void refetch()}>Retry</button></div>
+        <WorkspaceState kind="error" title="Could not load receipts." description="Check your connection and try again."
+          action={<button type="button" className="btn-secondary" onClick={() => void refetch()}>Try again</button>} />
       ) : payments.length === 0 ? (
-        <div className="card py-16 flex flex-col items-center text-slate-400 gap-3">
-          <CreditCard className="h-12 w-12 opacity-30" />
-          <p className="text-sm">No incoming payments recorded yet.</p>
-        </div>
+        <WorkspaceState kind="empty" title="No receipts found." description="Add a record or try another filter." icon={CreditCard} />
       ) : (
-        <div className="card overflow-hidden">
-          <table className="w-full text-sm">
-            <thead className="bg-slate-50 text-slate-500 text-xs">
-              <tr>
-                <th className="text-left px-6 py-3 font-medium">Date</th>
-                <th className="text-left px-4 py-3 font-medium">Reference #</th>
-                <th className="text-left px-4 py-3 font-medium">Method</th>
-                <th className="text-right px-4 py-3 font-medium">Amount</th>
-                <th className="text-center px-4 py-3 font-medium">Status</th>
-                <th className="text-center px-4 py-3 font-medium">Allocations</th>
-                <th className="px-4 py-3"></th>
+        <WorkspaceRecords title="Payments register" meta={payments.length + (payments.length === 1 ? " record" : " records")}>
+          <table className="workspace-table" role="table" aria-label="Payments register">
+            <thead role="rowgroup" className="bg-slate-50 text-slate-500 text-xs">
+              <tr role="row">
+                <th role="columnheader" scope="col" className="text-left px-6 py-3 font-medium">Date</th>
+                <th role="columnheader" scope="col" className="text-left px-4 py-3 font-medium">Reference #</th>
+                <th role="columnheader" scope="col" className="text-left px-4 py-3 font-medium">Method</th>
+                <th role="columnheader" scope="col" className="text-right px-4 py-3 font-medium">Amount</th>
+                <th role="columnheader" scope="col" className="text-center px-4 py-3 font-medium">Status</th>
+                <th role="columnheader" scope="col" className="text-center px-4 py-3 font-medium">Allocations</th>
+                <th role="columnheader" scope="col" className="px-4 py-3"><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-50">
+            <tbody role="rowgroup" className="divide-y divide-slate-50">
               {payments.map((p) => {
                 const isReversed = p.is_reversed
                 return (
-                  <tr key={p.id} className="hover:bg-slate-50">
-                    <td className="px-6 py-4 text-slate-600">{formatDate(p.payment_date)}</td>
-                    <td className="px-4 py-4 font-medium text-slate-900">
+                  <tr role="row" key={p.id} className="hover:bg-slate-50">
+                    <td role="cell" data-label="Received" className="px-6 py-4 text-slate-600">{formatDate(p.payment_date)}</td>
+                    <td role="cell" data-label="Reference" className="px-4 py-4 font-medium text-slate-900">
                       {p.reference_number || '—'}
                     </td>
-                    <td className="px-4 py-4 text-slate-600 capitalize">
+                    <td role="cell" data-label="Method" className="px-4 py-4 text-slate-600 capitalize">
                       {p.payment_method ? p.payment_method.replace('_', ' ') : '—'}
                     </td>
-                    <td className="px-4 py-4 text-right font-semibold text-slate-900">
+                    <td role="cell" data-label="Amount" className="px-4 py-4 text-right font-semibold text-slate-900">
                       {formatCurrency(p.amount, p.currency ?? currency)}
                     </td>
-                    <td className="px-4 py-4 text-center">
-                      <span className={isReversed ? 'badge-red' : 'badge-green'}>
+                    <td role="cell" data-label="Status" className="px-4 py-4 text-center">
+                      <span className={isReversed ? 'badge-red' : 'badge-positive'}>
                         {isReversed ? 'Reversed' : 'Completed'}
                       </span>
                     </td>
-                    <td className="px-4 py-4 text-center text-slate-500">
+                    <td role="cell" data-label="Allocations" className="px-4 py-4 text-center text-slate-500">
                       <button className="btn-ghost !text-xs" onClick={() => setSelected(p.id)}>View details</button>
                     </td>
-                    <td className="px-4 py-4 text-right">
+                    <td role="cell" data-label="Action" className="px-4 py-4 text-right">
                       {!isReversed && (
                         <button
                           onClick={() => handleReverse(p)}
@@ -116,7 +107,7 @@ export default function PaymentsPage() {
               })}
             </tbody>
           </table>
-        </div>
+        </WorkspaceRecords>
       )}
     </div>
   )

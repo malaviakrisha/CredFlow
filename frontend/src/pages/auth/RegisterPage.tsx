@@ -2,9 +2,10 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { Link, Navigate } from 'react-router-dom'
-import { TrendingUp, Loader2 } from 'lucide-react'
+import { ArrowRight, Loader2 } from 'lucide-react'
 import { useAuth } from '@/hooks/useAuth'
 import { getApiErrorMessage } from '@/api/client'
+import { AuthFrame, AuthLabel } from './AuthFrame'
 
 const registerSchema = z
   .object({
@@ -55,104 +56,41 @@ export default function RegisterPage() {
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-900 to-slate-800 flex items-center justify-center p-4">
-      <div className="w-full max-w-sm">
-        {/* Logo */}
-        <div className="flex items-center justify-center gap-2.5 mb-8">
-          <div className="bg-brand-500 rounded-xl p-2">
-            <TrendingUp className="h-6 w-6 text-white" />
-          </div>
-          <div>
-            <h1 className="text-white font-bold text-xl">CredFlow</h1>
-            <p className="text-slate-400 text-xs">Financial Intelligence</p>
-          </div>
+    <AuthFrame title="Create your account" description="Keep your freelance income and expenses in one place." eyebrow="Set up your workspace"
+      footer={<>Already have an account? <Link to="/login">Sign in</Link></>}
+    >
+      <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+        <AuthLabel name="register-name" title="Full name" error={errors.full_name?.message}>
+          <input {...register('full_name')} id="register-name" type="text" autoComplete="name"
+            className="input" aria-invalid={!!errors.full_name} aria-describedby={errors.full_name ? 'register-name-error' : undefined} />
+        </AuthLabel>
+        <AuthLabel name="register-email" title="Email address" error={errors.email?.message}>
+          <input {...register('email')} id="register-email" type="email" autoComplete="email" placeholder="you@example.com"
+            className="input" aria-invalid={!!errors.email} aria-describedby={errors.email ? 'register-email-error' : undefined} />
+        </AuthLabel>
+        <AuthLabel name="register-currency" title="Workspace currency">
+          <select {...register('default_currency')} id="register-currency" className="input" aria-describedby="currency-note">
+            {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+          <p className="cf-auth-note" id="currency-note">Totals are reported in this currency without automatic conversion.</p>
+        </AuthLabel>
+        <div className="cf-auth-pair">
+          <AuthLabel name="register-password" title="Password" error={errors.password?.message}>
+            <input {...register('password')} id="register-password" type="password" autoComplete="new-password"
+              className="input" aria-invalid={!!errors.password} aria-describedby={errors.password ? 'register-password-error password-note' : 'password-note'} />
+          </AuthLabel>
+          <AuthLabel name="confirm-password" title="Confirm password" error={errors.confirm_password?.message}>
+            <input {...register('confirm_password')} id="confirm-password" type="password" autoComplete="new-password"
+              className="input" aria-invalid={!!errors.confirm_password} aria-describedby={errors.confirm_password ? 'confirm-password-error' : undefined} />
+          </AuthLabel>
         </div>
-
-        <div className="bg-white rounded-2xl shadow-2xl p-8">
-          <h2 className="text-xl font-semibold text-slate-900 mb-1">Create your account</h2>
-          <p className="text-slate-500 text-sm mb-6">Start managing your freelance finances</p>
-
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
-            <div>
-              <label className="label">Full Name</label>
-              <input
-                {...register('full_name')}
-                type="text"
-                placeholder="Jane Freelancer"
-                className="input"
-              />
-              {errors.full_name && <p className="error-text">{errors.full_name.message}</p>}
-            </div>
-
-            <div>
-              <label className="label">Email address</label>
-              <input
-                {...register('email')}
-                type="email"
-                autoComplete="email"
-                placeholder="you@example.com"
-                className="input"
-              />
-              {errors.email && <p className="error-text">{errors.email.message}</p>}
-            </div>
-
-            <div>
-              <label className="label">Default Currency</label>
-              <select {...register('default_currency')} className="input">
-                {CURRENCIES.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="label">Password</label>
-              <input
-                {...register('password')}
-                type="password"
-                autoComplete="new-password"
-                placeholder="••••••••"
-                className="input"
-              />
-              {errors.password && <p className="error-text">{errors.password.message}</p>}
-            </div>
-
-            <div>
-              <label className="label">Confirm Password</label>
-              <input
-                {...register('confirm_password')}
-                type="password"
-                placeholder="••••••••"
-                className="input"
-              />
-              {errors.confirm_password && (
-                <p className="error-text">{errors.confirm_password.message}</p>
-              )}
-            </div>
-
-            {errors.root && (
-              <div className="bg-red-50 border border-red-200 rounded-lg p-3">
-                <p className="text-sm text-red-700">{errors.root.message}</p>
-              </div>
-            )}
-
-            <button type="submit" disabled={isRegistering} className="btn-primary w-full mt-2">
-              {isRegistering && <Loader2 className="h-4 w-4 animate-spin" />}
-              {isRegistering ? 'Creating account…' : 'Create account'}
-            </button>
-          </form>
-
-          <p className="mt-6 text-center text-sm text-slate-500">
-            Already have an account?{' '}
-            <Link to="/login" className="text-brand-600 hover:text-brand-700 font-medium">
-              Sign in
-            </Link>
-          </p>
-        </div>
-      </div>
-    </div>
+        <p className="cf-auth-note" id="password-note">Use at least 8 characters, including an uppercase letter and a number.</p>
+        {errors.root && <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800" role="alert">{errors.root.message}</p>}
+        <button type="submit" disabled={isRegistering} className="btn-primary mt-2 w-full">
+          {isRegistering ? 'Creating account…' : 'Create account'}
+          {isRegistering ? <Loader2 size={17} className="animate-spin" aria-hidden="true" /> : <ArrowRight size={17} aria-hidden="true" />}
+        </button>
+      </form>
+    </AuthFrame>
   )
 }
-

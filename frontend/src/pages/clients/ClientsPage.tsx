@@ -1,3 +1,4 @@
+import { WorkspaceHeader, WorkspaceRecords, WorkspaceState, WorkspaceDialog } from '@/components/workspace/Workspace'
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useForm } from 'react-hook-form'
@@ -63,30 +64,25 @@ function ClientModal({
   }
 
   return (
-    <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-xl w-full max-w-md">
-        <div className="flex items-center justify-between px-6 py-4 border-b">
-          <h3 className="font-semibold text-slate-900">{isEdit ? 'Edit Client' : 'New Client'}</h3>
-          <button onClick={onClose} className="btn-ghost !p-1">✕</button>
-        </div>
+    <WorkspaceDialog title={isEdit ? 'Edit Client' : 'New Client'} onClose={onClose} size="small" busy={isPending}>
         <form onSubmit={handleSubmit(onSubmit)} className="p-6 space-y-4">
           <div>
-            <label className="label">Client Name *</label>
-            <input {...register('name')} className="input" placeholder="Acme Corp" />
+            <label className="label" htmlFor="clients-name">Client Name *</label>
+            <input id="clients-name" {...register('name')} className="input" placeholder="Acme Corp" />
             {errors.name && <p className="error-text">{errors.name.message}</p>}
           </div>
           <div>
-            <label className="label">Contact Email</label>
-            <input {...register('email')} type="email" className="input" placeholder="contact@acme.com" />
+            <label className="label" htmlFor="clients-email">Contact Email</label>
+            <input id="clients-email" {...register('email')} type="email" className="input" placeholder="contact@acme.com" />
             {errors.email && <p className="error-text">{errors.email.message}</p>}
           </div>
           <div>
-            <label className="label">Contact Phone</label>
-            <input {...register('phone')} className="input" placeholder="+91 98765 43210" />
+            <label className="label" htmlFor="clients-phone">Contact Phone</label>
+            <input id="clients-phone" {...register('phone')} className="input" placeholder="+91 98765 43210" />
           </div>
           <div>
-            <label className="label">Billing Address</label>
-            <textarea {...register('billing_address')} className="input" rows={3} placeholder="123 Main St, Mumbai 400001" />
+            <label className="label" htmlFor="clients-billing_address">Billing Address</label>
+            <textarea id="clients-billing_address" {...register('billing_address')} className="input" rows={3} placeholder="123 Main St, Mumbai 400001" />
           </div>
           {error && <p className="error-text" role="alert">{getApiErrorMessage(error, 'Could not save the client.')}</p>}
           <div className="flex gap-3 pt-2">
@@ -97,8 +93,7 @@ function ClientModal({
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </WorkspaceDialog>
   )
 }
 
@@ -130,31 +125,23 @@ export default function ClientsPage() {
   const openEdit = (c: Client) => { setEditClient(c); setModalOpen(true) }
 
   return (
-    <div className="p-8 space-y-6">
+    <div className="workspace-page">
       {/* Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">Clients</h1>
-          <p className="text-slate-500 text-sm mt-1">{isError ? 'Client list unavailable' : clients.length + (clients.length === 1 ? ' client' : ' clients')}</p>
-        </div>
-        <button onClick={openCreate} className="btn-primary">
-          <Plus className="h-4 w-4" /> New Client
-        </button>
-      </div>
+      <WorkspaceHeader section="Relationships" title="Clients" description="Manage billing contacts and see what each client still owes." icon={Users} action={<button onClick={openCreate} className="btn-primary">           <Plus className="h-4 w-4" /> New Client         </button>} />
 
       {/* Filters */}
-      <div className="flex gap-3">
-        <div className="relative flex-1 max-w-sm">
+      <div className="workspace-toolbar" aria-label="Client filters">
+        <div className="relative flex-[1_1_12rem] min-w-0 max-w-sm">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search clients…"
+            placeholder="Search clients…" aria-label="Search clients" type="search"
             className="input pl-9"
           />
         </div>
         <button
-          onClick={() => setShowArchived((v) => !v)}
+          onClick={() => setShowArchived((v) => !v)} aria-pressed={showArchived}
           className={showArchived ? 'btn-primary' : 'btn-secondary'}
         >
           <Archive className="h-4 w-4" />
@@ -165,31 +152,22 @@ export default function ClientsPage() {
       {archiveMutation.error && <p role="alert" className="error-text">{getApiErrorMessage(archiveMutation.error, 'Could not update the client.')}</p>}
       {/* List */}
       {isLoading ? (
-        <div className="flex justify-center py-16">
-          <Loader2 className="h-8 w-8 animate-spin text-brand-600" />
-        </div>
+        <WorkspaceState kind="loading" title="Loading clients…" />
       ) : isError ? (
-        <div className="card p-6" role="alert">
-          <p>{getApiErrorMessage(error, 'Could not load clients.')}</p>
-          <button type="button" className="btn-secondary mt-3" onClick={() => void refetch()}>Try again</button>
-        </div>
+        <WorkspaceState kind="error" title="Could not load clients." description={getApiErrorMessage(error, 'Could not load clients.')}
+          action={<button type="button" className="btn-secondary" onClick={() => void refetch()}>Try again</button>} />
       ) : filtered.length === 0 ? (
-        <div className="card py-16 flex flex-col items-center text-slate-400 gap-3">
-          <Users className="h-12 w-12 opacity-30" />
-          <p className="text-sm">No clients found. Add your first client!</p>
-          <button onClick={openCreate} className="btn-primary mt-2">
-            <Plus className="h-4 w-4" /> Add Client
-          </button>
-        </div>
+        <WorkspaceState kind="empty" title="No clients found." description={search ? "Try another name or email." : "Add your first client to organize billing and balances."} icon={Users} />
       ) : (
-        <div className="card divide-y divide-slate-50">
+        <WorkspaceRecords title="Clients register" meta={filtered.length + (filtered.length === 1 ? " record" : " records")}>
           {filtered.map((c) => (
-            <div key={c.id} className="flex items-center gap-4 px-6 py-4">
-              <div className="w-10 h-10 rounded-full bg-brand-100 text-brand-700 flex items-center justify-center font-semibold text-sm shrink-0">
+            <div key={c.id} className="workspace-list-row">
+              <div className="workspace-list-identity">
+              <div className="w-11 h-11 rounded-xl bg-[#e5f1dc] text-[#195d40] flex items-center justify-center font-semibold text-sm shrink-0">
                 {c.name[0]?.toUpperCase()}
               </div>
               <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <p className="font-medium text-slate-900 text-sm">{c.name}</p>
                   {c.is_archived && (
                     <span className="badge-slate text-xs">Archived</span>
@@ -197,23 +175,25 @@ export default function ClientsPage() {
                 </div>
                 <p className="text-xs text-slate-500">{[c.email, c.phone].filter(Boolean).join(' · ') || '—'}</p>
               </div>
-              <div className="text-xs text-slate-400 shrink-0">
+              </div>
+              <div className="space-y-1 text-xs workspace-muted">
                 <p>Added {formatDate(c.created_at)}</p>
-                {c.currency && <p className="text-slate-700">Outstanding: {formatCurrency(c.outstanding_balance, c.currency)}</p>}
+                {c.currency && <p className="font-semibold workspace-balance">Outstanding: {formatCurrency(c.outstanding_balance, c.currency)}</p>}
                 {c.currency && c.disputed_balance && Number(c.disputed_balance) > 0 &&
                   <p className="text-amber-700">Disputed: {formatCurrency(c.disputed_balance, c.currency)}</p>}
               </div>
-              <div className="flex items-center gap-1 shrink-0">
-                <button onClick={() => openEdit(c)} aria-label={`Edit client ${c.name}`} className="btn-ghost !p-2">
+              <div className="workspace-row-actions">
+                <button onClick={() => openEdit(c)} aria-label={`Edit client ${c.name}`} className="workspace-icon-action">
                   <Edit2 className="h-4 w-4" />
                 </button>
                 <button
                   onClick={() => archiveMutation.mutate({ id: c.id, archive: !c.is_archived })}
-                  className="btn-ghost !p-2"
+                  className="workspace-icon-action"
+                  aria-label={(c.is_archived ? "Unarchive " : "Archive ") + c.name}
                   title={c.is_archived ? 'Unarchive' : 'Archive'}
                 >
                   {c.is_archived ? (
-                    <ArchiveRestore className="h-4 w-4 text-green-600" />
+                    <ArchiveRestore className="h-4 w-4 text-blue-700" />
                   ) : (
                     <Archive className="h-4 w-4 text-slate-500" />
                   )}
@@ -221,7 +201,7 @@ export default function ClientsPage() {
               </div>
             </div>
           ))}
-        </div>
+        </WorkspaceRecords>
       )}
 
       {/* Modal */}

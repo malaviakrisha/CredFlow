@@ -1,6 +1,7 @@
+import { WorkspaceDialog } from '@/components/workspace/Workspace'
 import { useRef, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { X, Loader2 } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 import { invoicesApi } from '@/api/invoices'
 import { paymentsApi } from '@/api/payments'
 import type { Invoice, PaymentAllocation } from '@/types'
@@ -70,13 +71,7 @@ export default function RecordPaymentModal({ invoice, onClose }: Props) {
   const isOverAllocated = totalAllocated > paymentAmountNum
 
   return (
-    <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
-        <div className="sticky top-0 bg-white flex items-center justify-between px-6 py-4 border-b">
-          <h3 className="font-semibold text-slate-900">Record Payment</h3>
-          <button onClick={onClose} className="btn-ghost !p-1"><X className="h-4 w-4" /></button>
-        </div>
-
+    <WorkspaceDialog title="Record Payment" onClose={onClose} size="medium" description="Record a receipt and allocate it to open invoices." busy={createMutation.isPending}>
         <form onSubmit={handleSubmit} className="p-6 space-y-5">
           <div className="grid grid-cols-2 gap-4">
             <div>
@@ -208,8 +203,7 @@ export default function RecordPaymentModal({ invoice, onClose }: Props) {
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </WorkspaceDialog>
   )
 }
 
