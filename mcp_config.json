@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "supabase-postgres": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "postgresql://postgres.wbdjqblzoiarmqvdlbos:CredxFl0w_2026@aws-1-eu-west-3.pooler.supabase.com:6543/postgres?pgbouncer=true"
+      ],
+      "env": {}
+    }
+  }
+}
