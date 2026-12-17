@@ -1,9 +1,11 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { X, Loader2 } from 'lucide-react'
 import { expensesApi } from '@/api/expenses'
 import type { Expense } from '@/types'
-import { formatCurrency } from '@/utils/format'
+import { formatCurrency, localDateInputValue, generateIdempotencyKey } from '@/utils/format'
+import { minorUnits } from '@/utils/money'
+import { refreshFinancialViews } from '@/utils/financialCache'
 import { useAuth } from '@/hooks/useAuth'
 
 interface Props {
@@ -16,26 +18,29 @@ export default function RecordExpensePaymentModal({ expense, onClose }: Props) {
   const { user } = useAuth()
   const currency = expense.currency ?? user?.default_currency ?? 'INR'
 
-  const [amount, setAmount] = useState(expense.amount_outstanding)
-  const [paymentDate, setPaymentDate] = useState(new Date().toISOString().split('T')[0])
+  const [amount, setAmount] = useState(expense.amount_remaining)
+  const [paymentDate, setPaymentDate] = useState(localDateInputValue)
+  const retry = useRef<{ signature: string; key: string } | null>(null)
 
   const paymentMutation = useMutation({
-    mutationFn: () => expensesApi.recordPayment(expense.id, amount, paymentDate),
+    mutationFn: (key: string) => expensesApi.recordPayment(expense.id, amount, paymentDate, key),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['expenses'] })
-      qc.invalidateQueries({ queryKey: ['analytics'] })
+      void refreshFinancialViews(qc)
       onClose()
     },
   })
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
-    paymentMutation.mutate()
+    if (paymentMutation.isPending || isOverpaid || !amtNum || !paymentDate) return
+    const signature = JSON.stringify([amount, paymentDate])
+    if (retry.current?.signature !== signature) retry.current = { signature, key: generateIdempotencyKey() }
+    paymentMutation.mutate(retry.current.key)
   }
 
-  const amtNum = parseFloat(amount) || 0
-  const outstandingNum = parseFloat(expense.amount_outstanding) || 0
-  const isOverpaid = amtNum > outstandingNum + 0.001
+  const amtNum = minorUnits(amount) ?? 0n
+  const outstandingNum = minorUnits(expense.amount_remaining) ?? 0n
+  const isOverpaid = amtNum > outstandingNum
 
   return (
     <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
@@ -57,7 +62,7 @@ export default function RecordExpensePaymentModal({ expense, onClose }: Props) {
             </div>
             <div className="flex justify-between">
               <span className="text-slate-500">Outstanding Balance:</span>
-              <span className="font-bold text-orange-600">{formatCurrency(expense.amount_outstanding, currency)}</span>
+              <span className="font-bold text-orange-600">{formatCurrency(expense.amount_remaining, currency)}</span>
             </div>
           </div>
 
@@ -94,7 +99,7 @@ export default function RecordExpensePaymentModal({ expense, onClose }: Props) {
             <button type="button" onClick={onClose} className="btn-secondary flex-1">Cancel</button>
             <button
               type="submit"
-              disabled={paymentMutation.isPending || isOverpaid}
+              disabled={paymentMutation.isPending || isOverpaid || !amtNum || !paymentDate}
               className="btn-primary flex-1"
             >
               {paymentMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}

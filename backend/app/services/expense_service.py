@@ -21,6 +21,7 @@ from app.schemas.expense import (
     ExpenseUpdate,
 )
 from app.services.project_service import ProjectService
+from app.services.ledger import lock_workspace, require_workspace_currency
 
 
 class ExpenseService:
@@ -49,8 +50,10 @@ class ExpenseService:
             return "INCURRED", amount_paid, amount_remaining
 
     @staticmethod
-    def create_expense(db: Session, user_id: UUID, data: ExpenseCreate) -> ExpenseDetailOut:
+    def create_expense(db: Session, user_id: UUID, data: ExpenseCreate, *, commit: bool = True) -> ExpenseDetailOut:
         """Create a new business expense with optional project split allocations."""
+        lock_workspace(db, user_id)
+        currency = require_workspace_currency(db, user_id, data.currency)
         # 1. Validate allocations if provided
         if data.allocations:
             # Check duplicate project IDs
@@ -70,7 +73,9 @@ class ExpenseService:
 
             # Ensure all projects belong to the user
             for a in data.allocations:
-                ProjectService.get_project_or_404(db, user_id, a.project_id)
+                project = ProjectService.get_project_or_404(db, user_id, a.project_id)
+                if project.currency != currency:
+                    raise HTTPException(422, detail="Expense and project currency must match.")
 
         # 2. Create Expense record
         expense = Expense(
@@ -79,7 +84,7 @@ class ExpenseService:
             category=data.category,
             description=data.description,
             total_amount=data.total_amount,
-            currency=data.currency,
+            currency=currency,
             incurred_date=data.incurred_date,
             status=ExpenseStatus.INCURRED,
         )
@@ -96,7 +101,10 @@ class ExpenseService:
                 )
                 db.add(alloc)
 
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         return ExpenseService.get_expense_detail(db, user_id, expense.id)
 
     @staticmethod
@@ -104,6 +112,7 @@ class ExpenseService:
         """Fetch expense by ID verifying tenant ownership."""
         expense = db.execute(
             select(Expense).where(and_(Expense.id == expense_id, Expense.user_id == user_id))
+            .execution_options(populate_existing=True)
         ).scalar_one_or_none()
         if not expense:
             raise HTTPException(
@@ -203,7 +212,10 @@ class ExpenseService:
         end_date: Optional[date] = None,
     ) -> List[ExpenseOut]:
         """List expenses for user with optional filtering."""
-        stmt = select(Expense).where(Expense.user_id == user_id)
+        payments = (select(ExpensePayment.expense_id, func.sum(ExpensePayment.amount).label('paid'))
+                    .group_by(ExpensePayment.expense_id).subquery())
+        stmt = (select(Expense, func.coalesce(payments.c.paid, Decimal('0.00')))
+                .outerjoin(payments, payments.c.expense_id == Expense.id).where(Expense.user_id == user_id))
 
         if category is not None:
             stmt = stmt.where(Expense.category == category)
@@ -219,17 +231,11 @@ class ExpenseService:
             )
 
         stmt = stmt.order_by(Expense.incurred_date.desc(), Expense.created_at.desc())
-        expenses = db.execute(stmt).scalars().all()
+        expenses = db.execute(stmt).all()
 
         results: List[ExpenseOut] = []
-        for exp in expenses:
-            # Query paid sum for derived status
-            paid_sum = db.execute(
-                select(func.coalesce(func.sum(ExpensePayment.amount), Decimal("0.00")))
-                .where(ExpensePayment.expense_id == exp.id)
-            ).scalar_one()
-
-            derived_status, _, _ = ExpenseService.calculate_derived_status(exp, paid_sum)
+        for exp, paid_sum in expenses:
+            derived_status, paid_total, remaining = ExpenseService.calculate_derived_status(exp, paid_sum)
             results.append(
                 ExpenseOut(
                     id=exp.id,
@@ -242,6 +248,8 @@ class ExpenseService:
                     incurred_date=exp.incurred_date,
                     status=exp.status,
                     derived_status=derived_status,
+                    paid_total=f"{paid_total:.2f}",
+                    amount_remaining=f"{remaining:.2f}",
                     created_at=exp.created_at,
                     updated_at=exp.updated_at,
                 )
@@ -255,7 +263,8 @@ class ExpenseService:
         expense_id: UUID,
         data: ExpenseUpdate,
     ) -> ExpenseDetailOut:
-        """Update mutable fields of an expense."""
+        """Update mutable expense metadata; payment state follows payments."""
+        lock_workspace(db, user_id)
         expense = ExpenseService.get_expense_or_404(db, user_id, expense_id)
 
         if data.vendor_name is not None:
@@ -266,18 +275,28 @@ class ExpenseService:
             expense.description = data.description
         if data.incurred_date is not None:
             expense.incurred_date = data.incurred_date
-        if data.status is not None:
-            expense.status = data.status
+        if data.status is not None and data.status != expense.status:
+            if data.status != ExpenseStatus.CANCELLED:
+                raise HTTPException(422, detail="Record or correct a payment instead of changing the paid status.")
+            ExpenseService.ensure_can_cancel(db, expense.id)
+            expense.status = ExpenseStatus.CANCELLED
 
         db.commit()
         return ExpenseService.get_expense_detail(db, user_id, expense.id)
 
     @staticmethod
     def delete_expense(db: Session, user_id: UUID, expense_id: UUID) -> None:
-        """Soft-cancel an expense."""
+        """Soft-cancel an expense without deleting an actual cash movement."""
+        lock_workspace(db, user_id)
         expense = ExpenseService.get_expense_or_404(db, user_id, expense_id)
+        ExpenseService.ensure_can_cancel(db, expense.id)
         expense.status = ExpenseStatus.CANCELLED
         db.commit()
+
+    @staticmethod
+    def ensure_can_cancel(db: Session, expense_id: UUID) -> None:
+        if db.scalar(select(ExpensePayment.id).where(ExpensePayment.expense_id == expense_id).limit(1)):
+            raise HTTPException(409, detail="This expense has a recorded payment. Do not cancel a real cash movement.")
 
     @staticmethod
     def set_allocations(
@@ -287,6 +306,7 @@ class ExpenseService:
         allocations: List[ExpenseAllocationCreate],
     ) -> ExpenseDetailOut:
         """Atomically set/replace project allocations for an expense."""
+        lock_workspace(db, user_id)
         expense = ExpenseService.get_expense_or_404(db, user_id, expense_id)
 
         if expense.status == ExpenseStatus.CANCELLED:
@@ -313,7 +333,9 @@ class ExpenseService:
 
             # Ensure all projects belong to the user
             for a in allocations:
-                ProjectService.get_project_or_404(db, user_id, a.project_id)
+                project = ProjectService.get_project_or_404(db, user_id, a.project_id)
+                if project.currency != expense.currency:
+                    raise HTTPException(422, detail="Expense and project currency must match.")
 
         # Delete existing allocations
         db.query(ExpenseAllocation).filter(ExpenseAllocation.expense_id == expense.id).delete()
@@ -338,7 +360,18 @@ class ExpenseService:
         data: ExpensePaymentCreate,
     ) -> ExpensePaymentOut:
         """Record cash disbursed for an incurred expense."""
+        lock_workspace(db, user_id)
         expense = ExpenseService.get_expense_or_404(db, user_id, expense_id)
+        require_workspace_currency(db, user_id, expense.currency)
+        if data.idempotency_key:
+            prior = db.scalar(select(ExpensePayment).where(
+                ExpensePayment.expense_id == expense.id, ExpensePayment.idempotency_key == data.idempotency_key))
+            if prior is not None:
+                if (prior.amount, prior.paid_date, prior.payment_method, prior.reference_number) != (
+                    data.amount, data.paid_date, data.payment_method, data.reference_number
+                ):
+                    raise HTTPException(409, detail="This payment retry key was used with different values.")
+                return ExpenseService.payment_out(prior)
 
         if expense.status == ExpenseStatus.CANCELLED:
             raise HTTPException(
@@ -363,6 +396,7 @@ class ExpenseService:
             expense_id=expense.id,
             amount=data.amount,
             paid_date=data.paid_date,
+            idempotency_key=data.idempotency_key,
             payment_method=data.payment_method,
             reference_number=data.reference_number,
         )
@@ -377,7 +411,10 @@ class ExpenseService:
 
         db.commit()
         db.refresh(payment)
+        return ExpenseService.payment_out(payment)
 
+    @staticmethod
+    def payment_out(payment: ExpensePayment) -> ExpensePaymentOut:
         return ExpensePaymentOut(
             id=payment.id,
             expense_id=payment.expense_id,

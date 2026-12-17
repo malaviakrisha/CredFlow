@@ -2,13 +2,13 @@
 
 from typing import List, Optional
 from uuid import UUID
-import os
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, get_current_user, enforce_ownership
 from app.models.document import DocumentStatus
+from app.core.supabase_client import SupabaseStorageService
 from app.models.user import User
 from app.schemas.common import MessageResponse
 from app.schemas.document import (
@@ -111,17 +111,31 @@ def reject_document(
     return MessageResponse(message="Document successfully rejected.")
 
 
-@router.get(
-    "/preview/{user_id}/{filename:path}",
-    summary="Local fallback preview for uploaded documents",
-)
-def preview_document_fallback(user_id: UUID, filename: str):
-    """Serve uploaded document directly when cloud storage presigned URLs are unavailable."""
-    local_path = os.path.join("uploads", "documents", str(user_id), filename)
-    if os.path.exists(local_path):
-        return FileResponse(local_path)
-    raise HTTPException(
-        status_code=status.HTTP_404_NOT_FOUND,
-        detail="Document preview not found on server.",
+@router.get("/{document_id}/preview", summary="Preview an owned development document")
+def preview_document_fallback(
+    document_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Development-only fallback; never accepts a local filename from the request."""
+    if not SupabaseStorageService.local_storage_allowed():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document preview not found.")
+    document = DocumentService.get_document_or_404(db, current_user.id, document_id)
+    if not DocumentService.owned_storage_key(document):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document preview not found.")
+    path = SupabaseStorageService.local_path(document.storage_path)
+    if path is None or not path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document preview not found.")
+    return FileResponse(
+        path, media_type=document.mime_type, content_disposition_type="inline",
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
     )
 
+
+@router.post("/{document_id}/retry", response_model=DocumentDetailOut, summary="Retry OCR on an owned document")
+def retry_document(
+    document_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> DocumentDetailOut:
+    return DocumentService.retry_document(db, current_user.id, document_id)

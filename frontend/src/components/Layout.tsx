@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { useAuth } from '@/hooks/useAuth'
 import { cn } from '@/utils/cn'
+import { getApiErrorMessage } from '@/api/client'
 
 const NAV_ITEMS = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -25,7 +26,7 @@ const NAV_ITEMS = [
 ]
 
 export default function Layout() {
-  const { user, logout, isLoggingOut } = useAuth()
+  const { user, logout, isLoggingOut, logoutError } = useAuth()
 
   return (
     <div className="flex h-screen bg-slate-50 overflow-hidden">
@@ -83,8 +84,11 @@ export default function Layout() {
             className="w-full flex items-center gap-2 px-3 py-2 text-sm text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition-colors"
           >
             <LogOut className="h-4 w-4" />
-            Sign out
+            {isLoggingOut ? 'Signing out…' : 'Sign out'}
           </button>
+          {logoutError && <p className="mt-1 text-sm text-red-300" role="alert">
+            {getApiErrorMessage(logoutError, 'Could not sign out. Please try again.')}
+          </p>}
         </div>
       </aside>
 

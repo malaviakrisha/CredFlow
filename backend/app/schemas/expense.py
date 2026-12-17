@@ -4,7 +4,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import List, Optional
 from uuid import UUID
-from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, Field, ConfigDict, field_validator, model_validator
 from app.models.expense import ExpenseCategory, ExpenseStatus
 
 
@@ -12,7 +12,7 @@ class ExpenseAllocationCreate(BaseModel):
     project_id: UUID
     allocated_amount: Decimal = Field(
         ...,
-        gt=Decimal("0.00"),
+        gt=Decimal("0.00"), max_digits=14, decimal_places=2,
         description="Allocated amount must be strictly greater than 0",
     )
 
@@ -38,10 +38,11 @@ class ExpenseAllocationUpdate(BaseModel):
 class ExpensePaymentCreate(BaseModel):
     amount: Decimal = Field(
         ...,
-        gt=Decimal("0.00"),
+        gt=Decimal("0.00"), max_digits=14, decimal_places=2,
         description="Payment amount must be strictly greater than 0",
     )
-    paid_date: date
+    paid_date: date = Field(validation_alias=AliasChoices('paid_date', 'payment_date'))
+    idempotency_key: Optional[str] = Field(None, min_length=1, max_length=100)
     payment_method: Optional[str] = Field(None, max_length=50)
     reference_number: Optional[str] = Field(None, max_length=100)
 
@@ -64,13 +65,14 @@ class ExpenseCreate(BaseModel):
     description: Optional[str] = None
     total_amount: Decimal = Field(
         ...,
-        gt=Decimal("0.00"),
+        gt=Decimal("0.00"), max_digits=14, decimal_places=2,
         description="Total expense amount must be strictly greater than 0",
     )
-    currency: str = Field("INR", min_length=3, max_length=3)
+    currency: Optional[str] = Field(None, pattern=r'^[A-Za-z]{3}$')
     incurred_date: date
     allocations: List[ExpenseAllocationCreate] = Field(
         default_factory=list,
+        validation_alias=AliasChoices('allocations', 'project_allocations'),
         description="Optional project split allocations",
     )
 
@@ -84,8 +86,8 @@ class ExpenseCreate(BaseModel):
 
     @field_validator("currency")
     @classmethod
-    def normalize_currency(cls, v: str) -> str:
-        return v.strip().upper()
+    def normalize_currency(cls, v: Optional[str]) -> Optional[str]:
+        return v.strip().upper() if v else None
 
     @model_validator(mode="after")
     def validate_allocations_sum(self):
@@ -126,6 +128,8 @@ class ExpenseOut(BaseModel):
     incurred_date: date
     status: ExpenseStatus
     derived_status: str
+    paid_total: str = "0.00"
+    amount_remaining: str = "0.00"
     created_at: datetime
     updated_at: datetime
 
@@ -137,6 +141,4 @@ class ExpenseDetailOut(ExpenseOut):
     payments: List[ExpensePaymentOut] = []
     allocated_total: str = "0.00"
     unallocated_amount: str = "0.00"
-    paid_total: str = "0.00"
-    amount_remaining: str = "0.00"
 

@@ -19,8 +19,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    # 0. Enable uuid extension if available
-    op.execute('CREATE EXTENSION IF NOT EXISTS "uuid-ossp"')
+    # PostgreSQL 13+ provides gen_random_uuid() in core; no extension setup needed.
 
     # 1. Enums
     project_status = postgresql.ENUM('draft', 'active', 'on_hold', 'completed', 'cancelled', name='project_status')
@@ -48,7 +47,7 @@ def upgrade() -> None:
     # 2. Users Table
     op.create_table(
         'users',
-        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('uuid_generate_v4()')),
+        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('gen_random_uuid()')),
         sa.Column('email', sa.String(length=255), nullable=False),
         sa.Column('password_hash', sa.String(length=255), nullable=False),
         sa.Column('full_name', sa.String(length=100), nullable=False),
@@ -62,7 +61,7 @@ def upgrade() -> None:
     # 3. Clients Table
     op.create_table(
         'clients',
-        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('uuid_generate_v4()')),
+        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('gen_random_uuid()')),
         sa.Column('user_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id', ondelete='RESTRICT'), nullable=False),
         sa.Column('name', sa.String(length=150), nullable=False),
         sa.Column('email', sa.String(length=255), nullable=True),
@@ -79,7 +78,7 @@ def upgrade() -> None:
     # 4. Projects Table
     op.create_table(
         'projects',
-        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('uuid_generate_v4()')),
+        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('gen_random_uuid()')),
         sa.Column('user_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id', ondelete='RESTRICT'), nullable=False),
         sa.Column('client_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('clients.id', ondelete='RESTRICT'), nullable=False),
         sa.Column('name', sa.String(length=200), nullable=False),
@@ -87,7 +86,7 @@ def upgrade() -> None:
         sa.Column('contract_value', sa.Numeric(14, 2), server_default='0.00', nullable=False),
         sa.Column('estimated_remaining_costs', sa.Numeric(14, 2), server_default='0.00', nullable=False),
         sa.Column('currency', sa.String(length=3), server_default='INR', nullable=False),
-        sa.Column('status', sa.Enum('draft', 'active', 'on_hold', 'completed', 'cancelled', name='project_status', create_type=False), server_default='active', nullable=False),
+        sa.Column('status', postgresql.ENUM('draft', 'active', 'on_hold', 'completed', 'cancelled', name='project_status', create_type=False), server_default='active', nullable=False),
         sa.Column('start_date', sa.Date(), nullable=True),
         sa.Column('end_date', sa.Date(), nullable=True),
         sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
@@ -102,7 +101,7 @@ def upgrade() -> None:
     # 5. Invoices Table
     op.create_table(
         'invoices',
-        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('uuid_generate_v4()')),
+        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('gen_random_uuid()')),
         sa.Column('user_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id', ondelete='RESTRICT'), nullable=False),
         sa.Column('project_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('projects.id', ondelete='RESTRICT'), nullable=False),
         sa.Column('client_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('clients.id', ondelete='RESTRICT'), nullable=False),
@@ -112,7 +111,7 @@ def upgrade() -> None:
         sa.Column('subtotal', sa.Numeric(14, 2), server_default='0.00', nullable=False),
         sa.Column('tax_amount', sa.Numeric(14, 2), server_default='0.00', nullable=False),
         sa.Column('total_amount', sa.Numeric(14, 2), nullable=False),
-        sa.Column('status', sa.Enum('draft', 'issued', 'disputed', 'cancelled', 'written_off', name='invoice_status', create_type=False), server_default='issued', nullable=False),
+        sa.Column('status', postgresql.ENUM('draft', 'issued', 'disputed', 'cancelled', 'written_off', name='invoice_status', create_type=False), server_default='issued', nullable=False),
         sa.Column('currency', sa.String(length=3), server_default='INR', nullable=False),
         sa.Column('notes', sa.Text(), nullable=True),
         sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
@@ -131,7 +130,7 @@ def upgrade() -> None:
     # 6. Invoice Items Table
     op.create_table(
         'invoice_items',
-        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('uuid_generate_v4()')),
+        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('gen_random_uuid()')),
         sa.Column('invoice_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('invoices.id', ondelete='CASCADE'), nullable=False),
         sa.Column('description', sa.Text(), nullable=False),
         sa.Column('quantity', sa.Numeric(10, 2), server_default='1.00', nullable=False),
@@ -147,7 +146,7 @@ def upgrade() -> None:
     # 7. Payments Table
     op.create_table(
         'payments',
-        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('uuid_generate_v4()')),
+        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('gen_random_uuid()')),
         sa.Column('user_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id', ondelete='RESTRICT'), nullable=False),
         sa.Column('client_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('clients.id', ondelete='RESTRICT'), nullable=False),
         sa.Column('amount', sa.Numeric(14, 2), nullable=False),
@@ -169,7 +168,7 @@ def upgrade() -> None:
     # 8. Payment Allocations Table
     op.create_table(
         'payment_allocations',
-        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('uuid_generate_v4()')),
+        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('gen_random_uuid()')),
         sa.Column('payment_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('payments.id', ondelete='RESTRICT'), nullable=False),
         sa.Column('invoice_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('invoices.id', ondelete='RESTRICT'), nullable=False),
         sa.Column('allocated_amount', sa.Numeric(14, 2), nullable=False),
@@ -183,15 +182,15 @@ def upgrade() -> None:
     # 9. Expenses Table
     op.create_table(
         'expenses',
-        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('uuid_generate_v4()')),
+        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('gen_random_uuid()')),
         sa.Column('user_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id', ondelete='RESTRICT'), nullable=False),
         sa.Column('vendor_name', sa.String(length=150), nullable=False),
-        sa.Column('category', sa.Enum('subcontractor', 'software_license', 'hosting_cloud', 'equipment', 'marketing', 'travel', 'office_supplies', 'other', name='expense_category', create_type=False), server_default='other', nullable=False),
+        sa.Column('category', postgresql.ENUM('subcontractor', 'software_license', 'hosting_cloud', 'equipment', 'marketing', 'travel', 'office_supplies', 'other', name='expense_category', create_type=False), server_default='other', nullable=False),
         sa.Column('description', sa.Text(), nullable=True),
         sa.Column('total_amount', sa.Numeric(14, 2), nullable=False),
         sa.Column('currency', sa.String(length=3), server_default='INR', nullable=False),
         sa.Column('incurred_date', sa.Date(), nullable=False),
-        sa.Column('status', sa.Enum('incurred', 'paid', 'partially_paid', 'cancelled', name='expense_status', create_type=False), server_default='incurred', nullable=False),
+        sa.Column('status', postgresql.ENUM('incurred', 'paid', 'partially_paid', 'cancelled', name='expense_status', create_type=False), server_default='incurred', nullable=False),
         sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
         sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
         sa.CheckConstraint('total_amount > 0', name='chk_expense_total_positive'),
@@ -202,7 +201,7 @@ def upgrade() -> None:
     # 10. Expense Allocations Table
     op.create_table(
         'expense_allocations',
-        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('uuid_generate_v4()')),
+        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('gen_random_uuid()')),
         sa.Column('expense_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('expenses.id', ondelete='CASCADE'), nullable=False),
         sa.Column('project_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('projects.id', ondelete='RESTRICT'), nullable=False),
         sa.Column('allocated_amount', sa.Numeric(14, 2), nullable=False),
@@ -216,7 +215,7 @@ def upgrade() -> None:
     # 11. Expense Payments Table
     op.create_table(
         'expense_payments',
-        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('uuid_generate_v4()')),
+        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('gen_random_uuid()')),
         sa.Column('expense_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('expenses.id', ondelete='RESTRICT'), nullable=False),
         sa.Column('amount', sa.Numeric(14, 2), nullable=False),
         sa.Column('paid_date', sa.Date(), nullable=False),
@@ -230,14 +229,14 @@ def upgrade() -> None:
     # 12. Documents Table
     op.create_table(
         'documents',
-        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('uuid_generate_v4()')),
+        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('gen_random_uuid()')),
         sa.Column('user_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id', ondelete='RESTRICT'), nullable=False),
         sa.Column('storage_path', sa.String(length=500), nullable=False),
         sa.Column('original_filename', sa.String(length=255), nullable=False),
         sa.Column('file_size_bytes', sa.BigInteger(), nullable=False),
         sa.Column('mime_type', sa.String(length=100), nullable=False),
         sa.Column('sha256_hash', sa.String(length=64), nullable=False),
-        sa.Column('status', sa.Enum('uploaded', 'queued', 'processing', 'needs_review', 'confirmed', 'failed', 'rejected', name='document_status', create_type=False), server_default='uploaded', nullable=False),
+        sa.Column('status', postgresql.ENUM('uploaded', 'queued', 'processing', 'needs_review', 'confirmed', 'failed', 'rejected', name='document_status', create_type=False), server_default='uploaded', nullable=False),
         sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
         sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
     )
@@ -247,7 +246,7 @@ def upgrade() -> None:
     # 13. Document Extractions Table
     op.create_table(
         'document_extractions',
-        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('uuid_generate_v4()')),
+        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('gen_random_uuid()')),
         sa.Column('document_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('documents.id', ondelete='CASCADE'), nullable=False),
         sa.Column('extracted_data', postgresql.JSONB(astext_type=sa.Text()), nullable=False),
         sa.Column('warnings', postgresql.JSONB(astext_type=sa.Text()), server_default='[]', nullable=False),
@@ -263,7 +262,7 @@ def upgrade() -> None:
     # 14. Forecasts Table
     op.create_table(
         'forecasts',
-        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('uuid_generate_v4()')),
+        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('gen_random_uuid()')),
         sa.Column('user_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id', ondelete='RESTRICT'), nullable=False),
         sa.Column('target_period', sa.String(length=7), nullable=False),
         sa.Column('predicted_receipts', sa.Numeric(14, 2), nullable=False),
@@ -280,7 +279,7 @@ def upgrade() -> None:
     # 15. Audit Events Table
     op.create_table(
         'audit_events',
-        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('uuid_generate_v4()')),
+        sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text('gen_random_uuid()')),
         sa.Column('user_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('users.id', ondelete='RESTRICT'), nullable=False),
         sa.Column('entity_name', sa.String(length=100), nullable=False),
         sa.Column('entity_id', postgresql.UUID(as_uuid=True), nullable=False),

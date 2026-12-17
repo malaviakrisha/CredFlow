@@ -4,25 +4,14 @@ import {
   TrendingDown,
   DollarSign,
   AlertCircle,
-  Lightbulb,
-  Sparkles,
   Loader2,
   ArrowUpRight,
 } from 'lucide-react'
-import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-  Legend,
-} from 'recharts'
 import { analyticsApi } from '@/api/analytics'
 import { formatCurrency } from '@/utils/format'
 import { useAuth } from '@/hooks/useAuth'
 import { Link } from 'react-router-dom'
+import { CashAnalyticsSection, FinancialInsightsSection } from './DashboardAnalytics'
 
 function KpiCard({
   title,
@@ -84,35 +73,6 @@ export default function DashboardPage() {
     queryFn: () => analyticsApi.overview(),
   })
 
-  const {
-    data: cashFlow,
-    isLoading: cashFlowLoading,
-  } = useQuery({
-    queryKey: ['analytics', 'cashFlow'],
-    queryFn: () => analyticsApi.cashFlow({ months: 6 }),
-  })
-
-  const {
-    data: forecast,
-    isLoading: forecastLoading,
-  } = useQuery({
-    queryKey: ['analytics', 'forecast'],
-    queryFn: () => analyticsApi.forecast(),
-  })
-
-  const { data: insights } = useQuery({
-    queryKey: ['analytics', 'insights'],
-    queryFn: () => analyticsApi.insights(),
-  })
-
-  const chartData =
-    cashFlow?.entries?.map((e) => ({
-      period: e.period,
-      'Cash Received': parseFloat(e.cash_received),
-      'Costs Paid': parseFloat(e.costs_paid),
-      'Net Flow': parseFloat(e.net_flow),
-    })) ?? []
-
   if (overviewLoading) {
     return (
       <div className="flex items-center justify-center h-64">
@@ -138,65 +98,15 @@ export default function DashboardPage() {
       <div>
         <h1 className="text-2xl font-bold text-slate-900">Dashboard</h1>
         <p className="text-slate-500 text-sm mt-1">
-          Welcome back{user?.full_name ? `, ${user.full_name}` : ''}! Here's your financial overview and intelligent forecast.
+          Welcome back{user?.full_name ? `, ${user.full_name}` : ''}! Here's your financial overview and receipts forecast.
         </p>
       </div>
 
-      {/* Rule-Based Financial Risk Alerts */}
-      {insights && insights.insights.length > 0 && (
-        <div className="space-y-3">
-          <div className="flex items-center gap-2">
-            <Lightbulb className="h-4 w-4 text-amber-500" />
-            <h2 className="font-semibold text-sm text-slate-900">
-              Financial Insights & Risk Alerts ({insights.total_insights})
-            </h2>
-            {insights.critical_count > 0 && (
-              <span className="badge-red text-xs">{insights.critical_count} Critical</span>
-            )}
-            {insights.warning_count > 0 && (
-              <span className="badge-yellow text-xs">{insights.warning_count} Warning</span>
-            )}
-          </div>
+      <FinancialInsightsSection />
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {insights.insights.map((insight) => {
-              const isCrit = insight.severity === 'critical'
-              return (
-                <div
-                  key={insight.id}
-                  className={`card p-4 border-l-4 transition-all ${
-                    isCrit
-                      ? 'border-l-red-500 bg-red-50/30'
-                      : 'border-l-amber-500 bg-amber-50/30'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2 mb-1.5">
-                    <span
-                      className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
-                        isCrit ? 'badge-red' : 'badge-yellow'
-                      }`}
-                    >
-                      {insight.category.replace('_', ' ').toUpperCase()}
-                    </span>
-                    {insight.metric_value && (
-                      <span className="text-xs font-bold text-slate-700">
-                        {insight.metric_value}
-                      </span>
-                    )}
-                  </div>
-                  <h3 className="font-bold text-sm text-slate-900 mb-1">{insight.title}</h3>
-                  <p className="text-xs text-slate-600 mb-2 leading-relaxed">{insight.message}</p>
-                  <div className="pt-2 border-t border-slate-100 text-xs font-medium text-slate-700 flex items-center gap-1.5">
-                    <Sparkles className="h-3 w-3 text-brand-600 shrink-0" />
-                    <span>{insight.action_suggestion}</span>
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-        </div>
-      )}
-
+      <p className="text-sm text-slate-500">All-time totals in {overview?.currency ?? currency}. Outstanding excludes disputed invoices.</p>
+      {overview?.foreign_currency_records ? <p role="status" className="text-sm text-amber-700">{overview.foreign_currency_records} records in other currencies are excluded from these totals. No currency conversion was applied.</p> : null}
+      {overview?.disputed_receivables && overview.disputed_receivables !== '0.00' ? <p className="text-sm text-slate-600">Disputed balance: {formatCurrency(overview.disputed_receivables, overview.currency)}</p> : null}
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
         <KpiCard
@@ -235,101 +145,7 @@ export default function DashboardPage() {
         />
       </div>
 
-      {/* Baseline Forecast Widget */}
-      <div className="card p-6 bg-gradient-to-r from-slate-900 to-slate-800 text-white shadow-md">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <span className="badge bg-brand-500/20 text-brand-300 border border-brand-400/30 text-xs">
-                Phase 9 • Moving Average Engine
-              </span>
-              <span className="text-xs text-slate-400">Target Month: {forecast?.target_period ?? 'Next Month'}</span>
-            </div>
-            <h2 className="text-lg font-bold text-white">Trailing 3-Month Receipts Baseline</h2>
-            <p className="text-xs text-slate-300 max-w-xl">
-              {forecast?.message ?? 'Calculating automated statistical receipts baseline…'}
-            </p>
-          </div>
-
-          <div className="text-left md:text-right shrink-0 bg-slate-800/80 p-4 rounded-xl border border-slate-700">
-            {forecastLoading ? (
-              <Loader2 className="h-6 w-6 animate-spin text-brand-400" />
-            ) : forecast?.has_sufficient_data && forecast.predicted_receipts ? (
-              <div>
-                <p className="text-xs text-slate-400">Projected Next Month Cash In</p>
-                <p className="text-2xl font-extrabold text-brand-400">
-                  {formatCurrency(forecast.predicted_receipts, currency)}
-                </p>
-                {forecast.confidence_interval_low && forecast.confidence_interval_high && (
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    Expected Range: {formatCurrency(forecast.confidence_interval_low, currency)} –{' '}
-                    {formatCurrency(forecast.confidence_interval_high, currency)}
-                  </p>
-                )}
-              </div>
-            ) : (
-              <div>
-                <span className="badge-yellow text-xs">Cold Start Notice</span>
-                <p className="text-xs text-slate-300 mt-1 max-w-xs">
-                  {forecast?.history_months_used ?? 0}/3 distinct months recorded. Keep logging payments to unlock!
-                </p>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Cash Flow Chart */}
-      <div className="card p-6">
-        <div className="flex items-center justify-between mb-6">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">Cash Flow (6 months)</h2>
-            <p className="text-sm text-slate-500 mt-0.5">Monthly cash in vs. costs out</p>
-          </div>
-        </div>
-        {cashFlowLoading ? (
-          <div className="h-48 flex items-center justify-center">
-            <Loader2 className="h-6 w-6 animate-spin text-brand-600" />
-          </div>
-        ) : chartData.length === 0 ? (
-          <div className="h-48 flex items-center justify-center text-slate-400 text-sm">
-            No cash flow data yet. Start recording payments!
-          </div>
-        ) : (
-          <ResponsiveContainer width="100%" height={260}>
-            <BarChart data={chartData} barCategoryGap="30%">
-              <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-              <XAxis
-                dataKey="period"
-                tick={{ fontSize: 12, fill: '#64748b' }}
-                axisLine={false}
-                tickLine={false}
-              />
-              <YAxis
-                tick={{ fontSize: 12, fill: '#64748b' }}
-                axisLine={false}
-                tickLine={false}
-                tickFormatter={(v) => `₹${(v / 1000).toFixed(0)}k`}
-              />
-              <Tooltip
-                formatter={(val: number, name: string) => [
-                  formatCurrency(val.toString(), currency),
-                  name,
-                ]}
-                contentStyle={{
-                  borderRadius: '8px',
-                  border: '1px solid #e2e8f0',
-                  fontSize: '13px',
-                }}
-              />
-              <Legend wrapperStyle={{ fontSize: '13px' }} />
-              <Bar dataKey="Cash Received" fill="#22c55e" radius={[4, 4, 0, 0]} />
-              <Bar dataKey="Costs Paid" fill="#f97316" radius={[4, 4, 0, 0]} />
-              <Bar dataKey="Net Flow" fill="#0ea5e9" radius={[4, 4, 0, 0]} />
-            </BarChart>
-          </ResponsiveContainer>
-        )}
-      </div>
+      <CashAnalyticsSection />
 
       {/* Active Projects Profitability */}
       <div className="card">
@@ -343,15 +159,15 @@ export default function DashboardPage() {
           </Link>
         </div>
         <div className="divide-y divide-slate-50">
-          {!overview?.active_projects || overview.active_projects.length === 0 ? (
+          {!overview?.projects || overview.projects.length === 0 ? (
             <div className="px-6 py-10 text-center text-slate-400 text-sm">
               No active projects. <Link to="/projects" className="text-brand-600 hover:underline">Create one →</Link>
             </div>
           ) : (
-            overview.active_projects.map((p) => {
-              const margin = parseFloat(p.profit_margin_percent)
+            overview.projects.map((p) => {
+              const margin = p.estimated_profit_margin_percent === null ? null : Number(p.estimated_profit_margin_percent)
               const marginColor =
-                margin >= 40
+                margin === null ? 'text-slate-600 bg-slate-50' : margin >= 40
                   ? 'text-green-600 bg-green-50'
                   : margin >= 20
                   ? 'text-yellow-600 bg-yellow-50'
@@ -369,7 +185,7 @@ export default function DashboardPage() {
                     <p className="text-xs text-slate-400">Net Cash Flow</p>
                   </div>
                   <div className={`text-xs font-semibold px-2.5 py-1 rounded-full ${marginColor}`}>
-                    {margin.toFixed(1)}%
+                    {margin === null ? 'Not applicable' : `${margin.toFixed(1)}%`}
                   </div>
                   <Link to={`/projects/${p.project_id}`} className="text-slate-400 hover:text-brand-600">
                     <ArrowUpRight className="h-4 w-4" />

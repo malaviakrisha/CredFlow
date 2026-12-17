@@ -1,10 +1,12 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { X, Loader2 } from 'lucide-react'
 import { invoicesApi } from '@/api/invoices'
 import { paymentsApi } from '@/api/payments'
 import type { Invoice, PaymentAllocation } from '@/types'
-import { formatCurrency, generateIdempotencyKey } from '@/utils/format'
+import { formatCurrency, generateIdempotencyKey, localDateInputValue } from '@/utils/format'
+import { decimalMoney, minorUnits } from '@/utils/money'
+import { refreshFinancialViews } from '@/utils/financialCache'
 import { useAuth } from '@/hooks/useAuth'
 
 interface Props {
@@ -19,56 +21,53 @@ export default function RecordPaymentModal({ invoice, onClose }: Props) {
 
   // Fetch all outstanding invoices for allocation
   const { data: allInvoices = [] } = useQuery({
-    queryKey: ['invoices', { status: 'all' }],
-    queryFn: () => invoicesApi.list(),
+    queryKey: ['invoices', { client_id: invoice.client_id }],
+    queryFn: () => invoicesApi.list({ client_id: invoice.client_id ?? undefined }),
   })
 
   const outstanding = allInvoices.filter(
-    (inv) => inv.status !== 'paid' && inv.status !== 'cancelled' && parseFloat(inv.amount_outstanding) > 0,
+    (inv) => inv.status === 'issued' && inv.client_id === invoice.client_id && inv.currency === currency && (minorUnits(inv.amount_due) ?? 0n) > 0n,
   )
 
-  const [paymentAmount, setPaymentAmount] = useState(invoice.amount_outstanding)
-  const [paymentDate, setPaymentDate] = useState(new Date().toISOString().split('T')[0])
+  const [paymentAmount, setPaymentAmount] = useState(invoice.amount_due)
+  const [paymentDate, setPaymentDate] = useState(localDateInputValue)
+  const retry = useRef<{ signature: string; key: string } | null>(null)
   const [paymentMethod, setPaymentMethod] = useState('bank_transfer')
   const [referenceNumber, setReferenceNumber] = useState('')
   const [allocations, setAllocations] = useState<Record<string, string>>({
-    [invoice.id]: invoice.amount_outstanding,
+    [invoice.id]: invoice.amount_due,
   })
 
   const createMutation = useMutation({
     mutationFn: paymentsApi.create,
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['invoices'] })
-      qc.invalidateQueries({ queryKey: ['payments'] })
-      qc.invalidateQueries({ queryKey: ['analytics'] })
+      void refreshFinancialViews(qc)
       onClose()
     },
   })
 
   const allocationList: PaymentAllocation[] = Object.entries(allocations)
-    .filter(([, v]) => parseFloat(v) > 0)
+    .filter(([, v]) => (minorUnits(v) ?? 0n) > 0n)
     .map(([invoice_id, allocated_amount]) => ({ invoice_id, allocated_amount }))
 
-  const totalAllocated = allocationList.reduce(
-    (sum, a) => sum + parseFloat(a.allocated_amount),
-    0,
-  )
+  const totalAllocated = allocationList.reduce((sum, a) => sum + (minorUnits(a.allocated_amount) ?? 0n), 0n)
+  const invalidAllocation = Object.values(allocations).some(value => value !== '' && minorUnits(value) === null)
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
-    createMutation.mutate({
-      client_id: invoice.client_id ?? undefined,
-      amount: paymentAmount,
-      payment_date: paymentDate,
-      payment_method: paymentMethod,
-      reference_number: referenceNumber || undefined,
-      idempotency_key: generateIdempotencyKey(),
-      allocations: allocationList,
-    })
+    if (createMutation.isPending || !paymentAmountNum || invalidAllocation || isOverAllocated || !paymentDate) return
+    const payload = {
+      client_id: invoice.client_id ?? undefined, amount: paymentAmount,
+      payment_date: paymentDate, payment_method: paymentMethod, currency,
+      reference_number: referenceNumber || undefined, allocations: allocationList,
+    }
+    const signature = JSON.stringify(payload)
+    if (retry.current?.signature !== signature) retry.current = { signature, key: generateIdempotencyKey() }
+    createMutation.mutate({ ...payload, idempotency_key: retry.current.key })
   }
 
-  const paymentAmountNum = parseFloat(paymentAmount) || 0
-  const isOverAllocated = totalAllocated > paymentAmountNum + 0.001
+  const paymentAmountNum = minorUnits(paymentAmount) ?? 0n
+  const isOverAllocated = totalAllocated > paymentAmountNum
 
   return (
     <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
@@ -135,7 +134,7 @@ export default function RecordPaymentModal({ invoice, onClose }: Props) {
               <span
                 className={`text-xs font-medium ${isOverAllocated ? 'text-red-600' : 'text-slate-500'}`}
               >
-                Allocated: {formatCurrency(totalAllocated.toFixed(2), currency)} / {formatCurrency(paymentAmount || '0', currency)}
+                Allocated: {formatCurrency(decimalMoney(totalAllocated), currency)} / {formatCurrency(paymentAmount || '0', currency)}
               </span>
             </div>
             <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-48 overflow-y-auto">
@@ -148,7 +147,7 @@ export default function RecordPaymentModal({ invoice, onClose }: Props) {
                       if (e.target.checked) {
                         setAllocations((prev) => ({
                           ...prev,
-                          [inv.id]: inv.amount_outstanding,
+                          [inv.id]: inv.amount_due,
                         }))
                       } else {
                         setAllocations((prev) => {
@@ -165,7 +164,7 @@ export default function RecordPaymentModal({ invoice, onClose }: Props) {
                       {inv.invoice_number}
                     </p>
                     <p className="text-xs text-slate-500">
-                      Outstanding: {formatCurrency(inv.amount_outstanding, inv.currency ?? currency)}
+                      Outstanding: {formatCurrency(inv.amount_due, inv.currency ?? currency)}
                     </p>
                   </div>
                   {allocations[inv.id] !== undefined && (
@@ -201,7 +200,7 @@ export default function RecordPaymentModal({ invoice, onClose }: Props) {
             <button type="button" onClick={onClose} className="btn-secondary flex-1">Cancel</button>
             <button
               type="submit"
-              disabled={createMutation.isPending || isOverAllocated}
+              disabled={createMutation.isPending || isOverAllocated || invalidAllocation || !paymentAmountNum || !paymentDate}
               className="btn-primary flex-1"
             >
               {createMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}

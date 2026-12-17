@@ -10,7 +10,7 @@ from fastapi import HTTPException, status
 from app.models.client import Client
 from app.models.project import Project, ProjectStatus
 from app.models.invoice import Invoice, InvoiceStatus
-from app.models.payment import PaymentAllocation
+from app.services.ledger import LedgerTotals, workspace_ledger
 from app.schemas.client import ClientCreate, ClientUpdate, ClientListItem, ClientDetailOut, ProjectBrief
 
 
@@ -20,7 +20,7 @@ class ClientService:
         """Create a client, ensuring name uniqueness per user."""
         existing = db.execute(
             select(Client).where(
-                and_(Client.user_id == user_id, Client.name.ilike(data.name))
+                and_(Client.user_id == user_id, func.lower(Client.name) == data.name.lower())
             )
         ).scalar_one_or_none()
         if existing:
@@ -72,41 +72,15 @@ class ClientService:
         clients = db.execute(stmt).scalars().all()
         results: List[ClientListItem] = []
 
+        snapshot = workspace_ledger(db, user_id)
+        active_counts = dict(db.execute(
+            select(Project.client_id, func.count(Project.id))
+            .where(Project.user_id == user_id, Project.status == ProjectStatus.ACTIVE)
+            .group_by(Project.client_id)
+        ).all())
+
         for c in clients:
-            # Calculate total invoiced for this client
-            total_invoiced = db.execute(
-                select(func.coalesce(func.sum(Invoice.total_amount), Decimal("0.00")))
-                .where(
-                    and_(
-                        Invoice.client_id == c.id,
-                        Invoice.user_id == user_id,
-                        Invoice.status.in_([InvoiceStatus.ISSUED, InvoiceStatus.DRAFT]),
-                    )
-                )
-            ).scalar_one()
-
-            # Calculate total payments allocated to this client's invoices
-            total_received = db.execute(
-                select(func.coalesce(func.sum(PaymentAllocation.allocated_amount), Decimal("0.00")))
-                .select_from(PaymentAllocation)
-                .join(Invoice, PaymentAllocation.invoice_id == Invoice.id)
-                .where(and_(Invoice.client_id == c.id, Invoice.user_id == user_id))
-            ).scalar_one()
-
-            active_projects = db.execute(
-                select(func.count(Project.id)).where(
-                    and_(
-                        Project.client_id == c.id,
-                        Project.user_id == user_id,
-                        Project.status == ProjectStatus.ACTIVE,
-                    )
-                )
-            ).scalar_one()
-
-            outstanding = total_invoiced - total_received
-            if outstanding < Decimal("0.00"):
-                outstanding = Decimal("0.00")
-
+            totals = snapshot.clients.get(c.id, LedgerTotals())
             item = ClientListItem(
                 id=c.id,
                 user_id=c.user_id,
@@ -117,10 +91,12 @@ class ClientService:
                 is_archived=c.is_archived,
                 created_at=c.created_at,
                 updated_at=c.updated_at,
-                total_billed=f"{total_invoiced:.2f}",
-                total_received=f"{total_received:.2f}",
-                outstanding_balance=f"{outstanding:.2f}",
-                active_projects_count=active_projects,
+                total_billed=f"{totals.total_invoiced:.2f}",
+                total_received=f"{totals.allocated_receipts:.2f}",
+                outstanding_balance=f"{totals.outstanding:.2f}",
+                disputed_balance=f"{totals.disputed:.2f}",
+                currency=snapshot.currency,
+                active_projects_count=active_counts.get(c.id, 0),
             )
             results.append(item)
 
@@ -138,27 +114,8 @@ class ClientService:
             .order_by(Project.created_at.desc())
         ).scalars().all()
 
-        total_invoiced = db.execute(
-            select(func.coalesce(func.sum(Invoice.total_amount), Decimal("0.00")))
-            .where(
-                and_(
-                    Invoice.client_id == client.id,
-                    Invoice.user_id == user_id,
-                    Invoice.status != InvoiceStatus.CANCELLED,
-                )
-            )
-        ).scalar_one()
-
-        total_received = db.execute(
-            select(func.coalesce(func.sum(PaymentAllocation.allocated_amount), Decimal("0.00")))
-            .select_from(PaymentAllocation)
-            .join(Invoice, PaymentAllocation.invoice_id == Invoice.id)
-            .where(and_(Invoice.client_id == client.id, Invoice.user_id == user_id))
-        ).scalar_one()
-
-        outstanding = total_invoiced - total_received
-        if outstanding < Decimal("0.00"):
-            outstanding = Decimal("0.00")
+        snapshot = workspace_ledger(db, user_id)
+        totals = snapshot.clients.get(client.id, LedgerTotals())
 
         project_briefs = [
             ProjectBrief(
@@ -183,9 +140,11 @@ class ClientService:
             is_archived=client.is_archived,
             created_at=client.created_at,
             updated_at=client.updated_at,
-            total_billed=f"{total_invoiced:.2f}",
-            total_received=f"{total_received:.2f}",
-            outstanding_balance=f"{outstanding:.2f}",
+            total_billed=f"{totals.total_invoiced:.2f}",
+            total_received=f"{totals.allocated_receipts:.2f}",
+            outstanding_balance=f"{totals.outstanding:.2f}",
+            disputed_balance=f"{totals.disputed:.2f}",
+            currency=snapshot.currency,
             projects=project_briefs,
         )
 
@@ -199,7 +158,7 @@ class ClientService:
                 select(Client).where(
                     and_(
                         Client.user_id == user_id,
-                        Client.name.ilike(data.name),
+                        func.lower(Client.name) == data.name.lower(),
                         Client.id != client_id,
                     )
                 )
@@ -211,11 +170,11 @@ class ClientService:
                 )
             client.name = data.name
 
-        if data.email is not None:
+        if "email" in data.model_fields_set:
             client.email = data.email
-        if data.phone is not None:
+        if "phone" in data.model_fields_set:
             client.phone = data.phone
-        if data.billing_address is not None:
+        if "billing_address" in data.model_fields_set:
             client.billing_address = data.billing_address
         if data.is_archived is not None:
             client.is_archived = data.is_archived

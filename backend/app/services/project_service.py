@@ -14,6 +14,7 @@ from app.models.payment import PaymentAllocation
 from app.models.expense import Expense, ExpenseAllocation, ExpensePayment
 from app.schemas.project import ProjectCreate, ProjectUpdate, ProjectOut, ProjectDetailOut
 from app.services.client_service import ClientService
+from app.services.ledger import LedgerTotals, money, workspace_ledger, require_workspace_currency
 
 
 class ProjectService:
@@ -30,7 +31,7 @@ class ProjectService:
             description=data.description,
             contract_value=data.contract_value,
             estimated_remaining_costs=data.estimated_remaining_costs,
-            currency=data.currency,
+            currency=require_workspace_currency(db, user_id, data.currency),
             status=data.status,
             start_date=data.start_date,
             end_date=data.end_date,
@@ -97,98 +98,15 @@ class ProjectService:
         return results
 
     @staticmethod
-    def get_project_detail(db: Session, user_id: UUID, project_id: UUID) -> ProjectDetailOut:
-        """Calculate complete financial overview and profitability metrics for a project."""
-        project = ProjectService.get_project_or_404(db, user_id, project_id)
-        client = ClientService.get_client_or_404(db, user_id, project.client_id)
-
-        # 1. Total Invoiced (Issued / Draft / Paid, excluding Cancelled)
-        total_invoiced = db.execute(
-            select(func.coalesce(func.sum(Invoice.total_amount), Decimal("0.00")))
-            .where(
-                and_(
-                    Invoice.project_id == project.id,
-                    Invoice.user_id == user_id,
-                    Invoice.status != InvoiceStatus.CANCELLED,
-                )
-            )
-        ).scalar_one()
-
-        # 2. Total Cash Received (Allocations to this project's invoices)
-        total_received = db.execute(
-            select(func.coalesce(func.sum(PaymentAllocation.allocated_amount), Decimal("0.00")))
-            .select_from(PaymentAllocation)
-            .join(Invoice, PaymentAllocation.invoice_id == Invoice.id)
-            .where(
-                and_(
-                    Invoice.project_id == project.id,
-                    Invoice.user_id == user_id,
-                )
-            )
-        ).scalar_one()
-
-        # 3. Costs Incurred (Expenses allocated to this project)
-        costs_incurred = db.execute(
-            select(func.coalesce(func.sum(ExpenseAllocation.allocated_amount), Decimal("0.00")))
-            .select_from(ExpenseAllocation)
-            .join(Expense, ExpenseAllocation.expense_id == Expense.id)
-            .where(
-                and_(
-                    ExpenseAllocation.project_id == project.id,
-                    Expense.user_id == user_id,
-                )
-            )
-        ).scalar_one()
-
-        # 4. Costs Paid (Proportion of actual payments made for allocated expenses)
-        # For each allocated expense, calculate proportional paid amount
-        expense_allocs = db.execute(
-            select(ExpenseAllocation, Expense)
-            .join(Expense, ExpenseAllocation.expense_id == Expense.id)
-            .where(
-                and_(
-                    ExpenseAllocation.project_id == project.id,
-                    Expense.user_id == user_id,
-                )
-            )
-        ).all()
-
-        costs_paid = Decimal("0.00")
-        for alloc, exp in expense_allocs:
-            if exp.total_amount > Decimal("0.00"):
-                paid_sum = db.execute(
-                    select(func.coalesce(func.sum(ExpensePayment.amount), Decimal("0.00")))
-                    .where(ExpensePayment.expense_id == exp.id)
-                ).scalar_one()
-                # Proportional allocation of paid cash
-                prop = (alloc.allocated_amount / exp.total_amount) * paid_sum
-                costs_paid += prop
-
-        costs_paid = costs_paid.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-
-        # 5. Outstanding Invoices
-        outstanding_invoices = total_invoiced - total_received
-        if outstanding_invoices < Decimal("0.00"):
-            outstanding_invoices = Decimal("0.00")
-
-        # 6. Current Net Cash Flow = Received - Paid
-        net_cash_flow = total_received - costs_paid
-
-        # 7. Estimated Total Profit = Contract Value - (Costs Incurred + Estimated Remaining Costs)
-        estimated_total_profit = project.contract_value - (costs_incurred + project.estimated_remaining_costs)
-
-        # 8. Estimated Profit Margin % = (Profit / Contract Value) * 100
-        # Undefined (None) if contract_value <= 0 (Rule 3)
-        margin_percent_str: Optional[str] = None
-        if project.contract_value > Decimal("0.00"):
-            margin = (estimated_total_profit / project.contract_value) * Decimal("100.00")
-            margin_percent_str = f"{margin:.2f}"
-
+    def project_detail(project: Project, client_name: str, totals: LedgerTotals) -> ProjectDetailOut:
+        """Render explicitly separate accrual, cash and open balance metrics."""
+        estimated_total_profit = project.contract_value - (totals.costs_incurred + project.estimated_remaining_costs)
+        margin = money(estimated_total_profit / project.contract_value * 100) if project.contract_value > 0 else None
         return ProjectDetailOut(
             id=project.id,
             user_id=project.user_id,
             client_id=project.client_id,
-            client_name=client.name,
+            client_name=client_name,
             name=project.name,
             description=project.description,
             contract_value=f"{project.contract_value:.2f}",
@@ -199,37 +117,55 @@ class ProjectService:
             end_date=project.end_date,
             created_at=project.created_at,
             updated_at=project.updated_at,
-            total_invoiced=f"{total_invoiced:.2f}",
-            total_received=f"{total_received:.2f}",
-            costs_incurred=f"{costs_incurred:.2f}",
-            costs_paid=f"{costs_paid:.2f}",
-            outstanding_invoices=f"{outstanding_invoices:.2f}",
-            net_cash_flow=f"{net_cash_flow:.2f}",
-            estimated_total_profit=f"{estimated_total_profit:.2f}",
-            estimated_profit_margin_percent=margin_percent_str,
+            total_invoiced=f"{totals.total_invoiced:.2f}",
+            total_received=f"{totals.allocated_receipts:.2f}",
+            costs_incurred=f"{totals.costs_incurred:.2f}",
+            costs_paid=f"{totals.costs_paid:.2f}",
+            outstanding_invoices=f"{totals.outstanding:.2f}",
+            disputed_balance=f"{totals.disputed:.2f}",
+            net_cash_flow=f"{money(totals.allocated_receipts - totals.costs_paid):.2f}",
+            estimated_total_profit=f"{money(estimated_total_profit):.2f}",
+            estimated_profit_margin_percent=f"{margin:.2f}" if margin is not None else None,
         )
+
+    @staticmethod
+    def get_project_detail(db: Session, user_id: UUID, project_id: UUID) -> ProjectDetailOut:
+        """Fetch an owned project's profitability without currency mixing."""
+        project = ProjectService.get_project_or_404(db, user_id, project_id)
+        client = ClientService.get_client_or_404(db, user_id, project.client_id)
+        snap = workspace_ledger(db, user_id, currency_override=project.currency)
+        return ProjectService.project_detail(project, client.name, snap.projects.get(project.id, LedgerTotals()))
 
     @staticmethod
     def update_project(db: Session, user_id: UUID, project_id: UUID, data: ProjectUpdate) -> Project:
         """Update project fields."""
         project = ProjectService.get_project_or_404(db, user_id, project_id)
 
+        fields = data.model_fields_set
+        start_date = data.start_date if "start_date" in fields else project.start_date
+        end_date = data.end_date if "end_date" in fields else project.end_date
+        if start_date and end_date and start_date > end_date:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="End date must be on or after the start date.",
+            )
+
         if data.name is not None:
             project.name = data.name
-        if data.description is not None:
+        if "description" in fields:
             project.description = data.description
         if data.contract_value is not None:
             project.contract_value = data.contract_value
         if data.estimated_remaining_costs is not None:
             project.estimated_remaining_costs = data.estimated_remaining_costs
-        if data.currency is not None:
-            project.currency = data.currency
+        if data.currency is not None and data.currency != project.currency:
+            raise HTTPException(409, detail="Project currency cannot be changed after creation.")
         if data.status is not None:
             project.status = data.status
-        if data.start_date is not None:
-            project.start_date = data.start_date
-        if data.end_date is not None:
-            project.end_date = data.end_date
+        if "start_date" in fields:
+            project.start_date = start_date
+        if "end_date" in fields:
+            project.end_date = end_date
 
         db.commit()
         db.refresh(project)

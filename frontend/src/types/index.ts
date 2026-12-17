@@ -13,6 +13,11 @@ export interface User {
   created_at: string
 }
 
+export interface AuthResponse {
+  user: User
+  message: string
+}
+
 export interface LoginPayload {
   email: string
   password: string
@@ -30,31 +35,40 @@ export interface Client {
   id: string
   user_id: string
   name: string
-  contact_email: string | null
-  contact_phone: string | null
+  email: string | null
+  phone: string | null
   billing_address: string | null
   is_archived: boolean
   created_at: string
   updated_at: string
 }
 
+export interface ClientListItem extends Client {
+  total_billed: string
+  total_received: string
+  outstanding_balance: string
+  active_projects_count: number
+  currency?: string
+  disputed_balance?: string
+}
+
 export interface ClientCreate {
   name: string
-  contact_email?: string
-  contact_phone?: string
-  billing_address?: string
+  email?: string | null
+  phone?: string | null
+  billing_address?: string | null
 }
 
 export interface ClientUpdate {
   name?: string
-  contact_email?: string
-  contact_phone?: string
-  billing_address?: string
+  email?: string | null
+  phone?: string | null
+  billing_address?: string | null
   is_archived?: boolean
 }
 
 // ── Project ───────────────────────────────────────────────────
-export type ProjectStatus = 'active' | 'completed' | 'on_hold' | 'cancelled'
+export type ProjectStatus = 'draft' | 'active' | 'completed' | 'on_hold' | 'cancelled'
 
 export interface Project {
   id: string
@@ -65,6 +79,7 @@ export interface Project {
   description: string | null
   status: ProjectStatus
   contract_value: string // Decimal as string
+  estimated_remaining_costs: string
   currency: string
   start_date: string | null
   end_date: string | null
@@ -75,34 +90,40 @@ export interface Project {
 export interface ProjectProfitability extends Project {
   total_invoiced: string
   total_received: string
-  total_costs_incurred: string
-  total_costs_paid: string
+  costs_incurred: string
+  costs_paid: string
+  outstanding_invoices: string
+  disputed_balance?: string
   net_cash_flow: string
-  profit_margin_percent: string
+  estimated_total_profit: string
+  estimated_profit_margin_percent: string | null
 }
 
 export interface ProjectCreate {
   client_id: string
   name: string
-  description?: string
+  description?: string | null
   status?: ProjectStatus
   contract_value: string
+  estimated_remaining_costs?: string
   currency?: string
-  start_date?: string
-  end_date?: string
+  start_date?: string | null
+  end_date?: string | null
 }
 
 export interface ProjectUpdate {
   name?: string
-  description?: string
+  description?: string | null
   status?: ProjectStatus
   contract_value?: string
-  start_date?: string
-  end_date?: string
+  estimated_remaining_costs?: string
+  currency?: string
+  start_date?: string | null
+  end_date?: string | null
 }
 
 // ── Invoice ───────────────────────────────────────────────────
-export type InvoiceStatus = 'issued' | 'partially_paid' | 'paid' | 'overdue' | 'cancelled'
+export type InvoiceStatus = 'issued' | 'partially_paid' | 'paid' | 'overdue' | 'cancelled' | 'draft' | 'disputed' | 'written_off'
 
 export interface InvoiceLineItem {
   id?: string
@@ -127,10 +148,11 @@ export interface Invoice {
   tax_amount: string
   total_amount: string
   amount_paid: string
-  amount_outstanding: string
+  amount_due: string
+  derived_status: string
   currency: string
   notes: string | null
-  line_items: InvoiceLineItem[]
+  items?: InvoiceLineItem[]
   created_at: string
 }
 
@@ -142,7 +164,7 @@ export interface InvoiceCreate {
   due_date: string
   currency?: string
   notes?: string
-  line_items: InvoiceLineItem[]
+  items: InvoiceLineItem[]
 }
 
 // ── Payment ───────────────────────────────────────────────────
@@ -150,6 +172,7 @@ export type PaymentStatus = 'completed' | 'reversed'
 
 export interface PaymentAllocation {
   invoice_id: string
+  invoice_number?: string
   allocated_amount: string
 }
 
@@ -160,15 +183,20 @@ export interface Payment {
   amount: string
   payment_date: string
   payment_method: string | null
-  status: PaymentStatus
+  is_reversed: boolean
+  currency: string
+  client_id: string
   notes: string | null
   idempotency_key: string | null
-  allocations: PaymentAllocation[]
+  allocations?: PaymentAllocation[]
+  allocated_total?: string
+  unallocated_amount?: string
   created_at: string
 }
 
 export interface PaymentCreate {
   client_id?: string
+  currency?: string
   amount: string
   payment_date: string
   payment_method?: string
@@ -179,7 +207,7 @@ export interface PaymentCreate {
 }
 
 // ── Expense ───────────────────────────────────────────────────
-export type ExpenseStatus = 'unpaid' | 'partially_paid' | 'paid'
+export type ExpenseStatus = 'incurred' | 'partially_paid' | 'paid' | 'cancelled'
 export type ExpenseCategory =
   | 'subcontractor'
   | 'software_license'
@@ -187,7 +215,6 @@ export type ExpenseCategory =
   | 'marketing'
   | 'equipment'
   | 'travel'
-  | 'professional_services'
   | 'office_supplies'
   | 'other'
 
@@ -203,12 +230,13 @@ export interface Expense {
   category: ExpenseCategory
   description: string | null
   total_amount: string
-  amount_paid: string
-  amount_outstanding: string
+  paid_total: string
+  amount_remaining: string
+  derived_status: string
   status: ExpenseStatus
   incurred_date: string
   currency: string
-  project_allocations: ExpenseProjectAllocation[]
+  allocations?: ExpenseProjectAllocation[]
   created_at: string
 }
 
@@ -219,7 +247,7 @@ export interface ExpenseCreate {
   total_amount: string
   incurred_date: string
   currency?: string
-  project_allocations?: ExpenseProjectAllocation[]
+  allocations?: ExpenseProjectAllocation[]
 }
 
 // ── Analytics ─────────────────────────────────────────────────
@@ -229,9 +257,9 @@ export interface ProjectSummary {
   client_name: string
   contract_value: string
   total_received: string
-  total_costs_paid: string
+  costs_paid: string
   net_cash_flow: string
-  profit_margin_percent: string
+  estimated_profit_margin_percent: string | null
 }
 
 export interface AnalyticsOverview {
@@ -240,7 +268,10 @@ export interface AnalyticsOverview {
   net_cash_flow: string
   outstanding_receivables: string
   total_invoiced: string
-  active_projects: ProjectSummary[]
+  currency: string
+  disputed_receivables: string
+  foreign_currency_records: number
+  projects: ProjectSummary[]
   period_start: string | null
   period_end: string | null
 }
@@ -250,13 +281,17 @@ export interface CashFlowEntry {
   cash_received: string
   costs_paid: string
   net_flow: string
+  is_partial: boolean
 }
 
 export interface CashFlowData {
   entries: CashFlowEntry[]
-  total_received: string
-  total_paid: string
-  net_total: string
+  total_cash_received: string
+  total_costs_paid: string
+  net_cash_flow: string
+  currency: string
+  period_start: string
+  as_of_date: string
 }
 
 // ── Forecast & Insights ───────────────────────────────────────
@@ -268,8 +303,11 @@ export interface MonthlyReceiptHistory {
 export interface ForecastResponse {
   target_period: string
   predicted_receipts: string | null
-  confidence_interval_low: string | null
-  confidence_interval_high: string | null
+  variability_low: string | null
+  variability_high: string | null
+  as_of_date: string
+  coverage_start_period: string | null
+  required_periods: string[]
   method: string
   history_months_used: number
   has_sufficient_data: boolean
@@ -296,10 +334,11 @@ export interface FinancialInsightsResponse {
   critical_count: number
   warning_count: number
   currency: string
+  as_of_date: string
 }
 
 // ── Documents / OCR ───────────────────────────────────────────
-export type DocumentStatus = 'pending' | 'processing' | 'needs_review' | 'confirmed' | 'rejected'
+export type DocumentStatus = 'pending' | 'uploaded' | 'queued' | 'processing' | 'needs_review' | 'confirmed' | 'failed' | 'rejected'
 export type DocumentTargetType = 'invoice' | 'expense'
 
 export interface DocumentExtractionOut {
@@ -309,6 +348,7 @@ export interface DocumentExtractionOut {
     vendor_name?: string | null
     invoice_number?: string | null
     date?: string | null
+    issue_date?: string | null
     due_date?: string | null
     total_amount?: string | null
     currency?: string | null
@@ -349,7 +389,7 @@ export interface DocumentConfirm {
   project_id?: string
   invoice_number?: string
   due_date?: string
-  items?: InvoiceLineItem[]
+  items?: (InvoiceLineItem & { tax_rate: string })[]
   vendor_name?: string
   category?: ExpenseCategory
   allocations?: ExpenseProjectAllocation[]

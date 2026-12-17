@@ -7,8 +7,9 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, get_current_user
 from app.models.user import User
-from app.schemas.analytics import CashFlowSummary, DashboardOverview
+from app.schemas.analytics import CashFlowHistory, DashboardOverview
 from app.schemas.forecast import FinancialInsightsResponse, ForecastResponse
+from app.services.cash_history import read_cash_flow
 from app.services.financial_engine import FinancialEngine
 from app.services.forecast_service import ForecastService
 
@@ -34,16 +35,18 @@ def get_dashboard_overview(
 
 @router.get(
     "/cash-flow",
-    response_model=CashFlowSummary,
+    response_model=CashFlowHistory,
     status_code=status.HTTP_200_OK,
-    summary="Get high-level cash flow metrics",
+    summary="Get period cash flow and monthly entries",
 )
 def get_cash_flow_summary(
+    months: int = Query(6, ge=1, le=24),
+    reference_date: Optional[date] = Query(None, ge=date(1900, 1, 1), le=date(9998, 12, 31)),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
-) -> CashFlowSummary:
-    """Retrieve total cash received, total costs paid, and net cash flow."""
-    return FinancialEngine.aggregate_cash_flow_summary(db, current_user.id)
+) -> CashFlowHistory:
+    """Get ordered monthly cash in/out and totals in the workspace currency."""
+    return read_cash_flow(db, current_user.id, months, reference_date)
 
 
 @router.get(
@@ -53,13 +56,13 @@ def get_cash_flow_summary(
     summary="Get trailing 3-month moving average receipts forecast",
 )
 def get_baseline_forecast(
-    reference_date: Optional[date] = Query(None, description="Optional calculation anchor date (YYYY-MM-DD)"),
+    reference_date: Optional[date] = Query(None, ge=date(1900, 1, 1), le=date(9998, 12, 31), description="Optional calculation anchor date (YYYY-MM-DD)"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> ForecastResponse:
     """Compute deterministic trailing 3-month moving average baseline for next-month receipts.
 
-    Handles cold-start: returns has_sufficient_data=False when fewer than 3 distinct months of payment receipts exist.
+    Handles cold-start: returns has_sufficient_data=False unless the last 3 completed calendar months are covered.
     """
     return ForecastService.generate_baseline_forecast(
         db, current_user.id, reference_date=reference_date
@@ -73,7 +76,7 @@ def get_baseline_forecast(
     summary="Get rule-based financial insights and risk alerts",
 )
 def get_financial_insights(
-    reference_date: Optional[date] = Query(None, description="Optional calculation anchor date (YYYY-MM-DD)"),
+    reference_date: Optional[date] = Query(None, ge=date(1900, 1, 1), le=date(9998, 12, 31), description="Optional calculation anchor date (YYYY-MM-DD)"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> FinancialInsightsResponse:

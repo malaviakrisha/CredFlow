@@ -30,11 +30,11 @@ def get_user_session():
 
 
 def test_forecast_cold_start_under_3_months():
-    """Verify that fewer than 3 months of history correctly triggers cold-start response."""
+    """Verify that fewer than 3 completed months correctly triggers cold-start response."""
     client, suffix = get_user_session()
 
     # 1. Initially 0 payments
-    res = client.get("/api/v1/analytics/forecast")
+    res = client.get("/api/v1/analytics/forecast", params={"reference_date": "2026-09-15"})
     assert res.status_code == 200
     data = res.json()
     assert data["has_sufficient_data"] is False
@@ -77,7 +77,7 @@ def test_forecast_cold_start_under_3_months():
     assert pay_res.status_code == 201
 
     # Check forecast: 1 month history still triggers cold start
-    res2 = client.get("/api/v1/analytics/forecast")
+    res2 = client.get("/api/v1/analytics/forecast", params={"reference_date": "2026-09-15"})
     assert res2.status_code == 200
     data2 = res2.json()
     assert data2["has_sufficient_data"] is False
@@ -86,7 +86,7 @@ def test_forecast_cold_start_under_3_months():
 
 
 def test_forecast_3_month_moving_average_success():
-    """Verify baseline forecast when 3 distinct months of payment receipts exist."""
+    """Verify baseline forecast when 3 consecutive completed months of receipts exist."""
     client, suffix = get_user_session()
 
     c_res = client.post("/api/v1/clients", json={"name": f"Corporate {suffix}"})
@@ -130,7 +130,7 @@ def test_forecast_3_month_moving_average_success():
         assert pay_res.status_code == 201
 
     # Request forecast
-    res = client.get("/api/v1/analytics/forecast")
+    res = client.get("/api/v1/analytics/forecast", params={"reference_date": "2026-09-15"})
     assert res.status_code == 200
     data = res.json()
 
@@ -138,10 +138,10 @@ def test_forecast_3_month_moving_average_success():
     assert data["history_months_used"] == 3
     # Mean of (30000 + 45000 + 45000) / 3 = 40000.00
     assert data["predicted_receipts"] == "40000.00"
-    assert data["confidence_interval_low"] is not None
-    assert data["confidence_interval_high"] is not None
-    assert Decimal(data["confidence_interval_low"]) <= Decimal(data["predicted_receipts"])
-    assert Decimal(data["confidence_interval_high"]) >= Decimal(data["predicted_receipts"])
+    assert data["variability_low"] is not None
+    assert data["variability_high"] is not None
+    assert Decimal(data["variability_low"]) <= Decimal(data["predicted_receipts"])
+    assert Decimal(data["variability_high"]) >= Decimal(data["predicted_receipts"])
 
 
 def test_rule_based_insights_overdue_and_low_margin():
@@ -233,5 +233,5 @@ def test_rule_based_insights_overdue_and_low_margin():
 
     # Verify low margin details (margin = 10% < 20%)
     margin_item = next(i for i in data["insights"] if i["category"] == "low_profit_margin")
-    assert "10.0%" in margin_item["metric_value"]
+    assert Decimal(margin_item["metric_value"].rstrip("%")) == Decimal("10.00")
     assert margin_item["severity"] == "warning"

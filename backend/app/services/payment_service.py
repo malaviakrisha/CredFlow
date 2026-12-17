@@ -7,6 +7,7 @@ from uuid import UUID
 from fastapi import HTTPException, status
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
+from app.services.ledger import OPEN_INVOICE_STATUSES, lock_workspace, require_workspace_currency
 
 from app.models.audit import AuditEvent
 from app.models.client import Client
@@ -25,6 +26,8 @@ class PaymentService:
     @staticmethod
     def create_payment(db: Session, user_id: UUID, data: PaymentCreate) -> Payment:
         """Atomically record an incoming payment with idempotency check and invoice allocation validation."""
+        lock_workspace(db, user_id)
+        currency = require_workspace_currency(db, user_id, data.currency)
         # 1. Idempotency Check
         if data.idempotency_key:
             existing = db.execute(
@@ -36,7 +39,14 @@ class PaymentService:
                 )
             ).scalar_one_or_none()
             if existing:
-                # Idempotent write: return existing transaction without re-executing
+                requested = {a.invoice_id: a.allocated_amount for a in data.allocations}
+                saved = {a.invoice_id: a.allocated_amount for a in existing.allocations}
+                if (len(requested) != len(data.allocations) or requested != saved or
+                    (data.client_id is not None and data.client_id != existing.client_id) or
+                    (data.amount, data.payment_date, currency, data.payment_method, data.reference_number, data.notes) !=
+                    (existing.amount, existing.payment_date, existing.currency, existing.payment_method,
+                     existing.reference_number, existing.notes)):
+                    raise HTTPException(409, detail="This payment retry key was used with different values.")
                 return existing
 
         # 2. Verify or infer client
@@ -67,6 +77,8 @@ class PaymentService:
             )
 
         # 4. Validate each invoice allocation does not exceed remaining invoice balance
+        if len({a.invoice_id for a in data.allocations}) != len(data.allocations):
+            raise HTTPException(422, detail="An invoice can only appear once in a payment allocation.")
         validated_allocations = []
         for alloc in data.allocations:
             invoice = db.execute(
@@ -85,7 +97,9 @@ class PaymentService:
                     detail=f"Invoice {alloc.invoice_id} not found or does not belong to client '{client.name}'.",
                 )
 
-            if invoice.status in [InvoiceStatus.CANCELLED, InvoiceStatus.WRITTEN_OFF]:
+            if invoice.currency != currency:
+                raise HTTPException(422, detail="Payment and invoice currency must match.")
+            if invoice.status not in OPEN_INVOICE_STATUSES:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Cannot allocate payment to a {invoice.status.value} invoice ({invoice.invoice_number}).",
@@ -99,6 +113,8 @@ class PaymentService:
                 .where(
                     and_(
                         PaymentAllocation.invoice_id == invoice.id,
+                        Payment.user_id == user_id,
+                        Payment.currency == currency,
                         Payment.is_reversed.is_(False),
                     )
                 )
@@ -124,7 +140,7 @@ class PaymentService:
             payment_date=data.payment_date,
             payment_method=data.payment_method,
             reference_number=data.reference_number,
-            currency=data.currency,
+            currency=currency,
             notes=data.notes,
             idempotency_key=data.idempotency_key,
             is_reversed=False,
@@ -159,7 +175,8 @@ class PaymentService:
 
     @staticmethod
     def reverse_payment(db: Session, user_id: UUID, payment_id: UUID) -> Payment:
-        """Atomically reverse payment and restore outstanding invoice balances."""
+        """Reverse an erroneous receipt; this does not disburse a refund."""
+        lock_workspace(db, user_id)
         payment = PaymentService.get_payment_or_404(db, user_id, payment_id)
 
         if payment.is_reversed:

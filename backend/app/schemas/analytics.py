@@ -1,5 +1,6 @@
 """Pydantic schemas for Financial Analytics and Dashboard KPIs."""
 
+from datetime import date
 from decimal import Decimal
 from typing import List, Optional
 from uuid import UUID
@@ -31,6 +32,8 @@ class DashboardOverview(BaseModel):
     net_cash_flow: str
     total_invoiced: str
     outstanding_receivables: str
+    disputed_receivables: str = "0.00"
+    foreign_currency_records: int = 0
     total_costs_incurred: str
     active_projects_count: int
     total_clients_count: int
@@ -48,3 +51,17 @@ class CashFlowSummary(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
+
+
+class CashFlowMonth(BaseModel):
+    period: str  # YYYY-MM
+    cash_received: str
+    costs_paid: str
+    net_flow: str
+    is_partial: bool
+
+
+class CashFlowHistory(CashFlowSummary):
+    period_start: date
+    as_of_date: date
+    entries: List[CashFlowMonth]

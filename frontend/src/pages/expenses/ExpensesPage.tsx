@@ -7,7 +7,9 @@ import { Plus, Receipt, Loader2, Trash2, X } from 'lucide-react'
 import { expensesApi } from '@/api/expenses'
 import { projectsApi } from '@/api/projects'
 import type { Expense, ExpenseCategory, ExpenseStatus, ExpenseCreate } from '@/types'
-import { formatCurrency, formatDate } from '@/utils/format'
+import { formatCurrency, formatDate, localDateInputValue } from '@/utils/format'
+import { minorUnits } from '@/utils/money'
+import { refreshFinancialViews } from '@/utils/financialCache'
 import { useAuth } from '@/hooks/useAuth'
 import RecordExpensePaymentModal from './RecordExpensePaymentModal'
 
@@ -18,13 +20,13 @@ const CATEGORIES: { label: string; value: ExpenseCategory }[] = [
   { label: 'Marketing', value: 'marketing' },
   { label: 'Equipment', value: 'equipment' },
   { label: 'Travel', value: 'travel' },
-  { label: 'Professional Services', value: 'professional_services' },
   { label: 'Office Supplies', value: 'office_supplies' },
   { label: 'Other', value: 'other' },
 ]
 
 const STATUS_MAP: Record<ExpenseStatus, { label: string; cls: string }> = {
-  unpaid: { label: 'Unpaid', cls: 'badge-red' },
+  incurred: { label: 'Unpaid', cls: 'badge-red' },
+  cancelled: { label: 'Cancelled', cls: 'badge-slate' },
   partially_paid: { label: 'Partial', cls: 'badge-yellow' },
   paid: { label: 'Paid', cls: 'badge-green' },
 }
@@ -38,7 +40,6 @@ const expenseSchema = z.object({
     'marketing',
     'equipment',
     'travel',
-    'professional_services',
     'office_supplies',
     'other',
   ]),
@@ -75,7 +76,7 @@ function CreateExpenseModal({ onClose }: { onClose: () => void }) {
     defaultValues: {
       category: 'software_license',
       currency: user?.default_currency ?? 'INR',
-      incurred_date: new Date().toISOString().split('T')[0],
+      incurred_date: localDateInputValue(),
       project_allocations: [],
     },
   })
@@ -88,25 +89,23 @@ function CreateExpenseModal({ onClose }: { onClose: () => void }) {
   const createMutation = useMutation({
     mutationFn: (data: ExpenseCreate) => expensesApi.create(data),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['expenses'] })
-      qc.invalidateQueries({ queryKey: ['analytics'] })
+      void refreshFinancialViews(qc)
       onClose()
     },
   })
 
   const totalAmount = watch('total_amount')
   const allocations = watch('project_allocations') || []
-  const totalAllocated = allocations.reduce(
-    (sum, a) => sum + (parseFloat(a.allocated_amount) || 0),
-    0,
-  )
-  const isOverAllocated = totalAllocated > (parseFloat(totalAmount) || 0) + 0.001
+  const totalAllocated = allocations.reduce((sum, a) => sum + (minorUnits(a.allocated_amount) ?? 0n), 0n)
+  const isOverAllocated = totalAllocated > (minorUnits(totalAmount) ?? 0n)
 
   const onSubmit = (data: ExpenseForm) => {
+    if (isOverAllocated || (minorUnits(data.total_amount) ?? 0n) <= 0n) return
     createMutation.mutate({
-      ...data,
-      project_allocations: data.project_allocations?.filter(
-        (a) => a.project_id && parseFloat(a.allocated_amount) > 0,
+      vendor_name: data.vendor_name, category: data.category, description: data.description,
+      total_amount: data.total_amount, incurred_date: data.incurred_date, currency: data.currency,
+      allocations: data.project_allocations?.filter(
+        (a) => a.project_id && (minorUnits(a.allocated_amount) ?? 0n) > 0n,
       ),
     })
   }
@@ -144,9 +143,7 @@ function CreateExpenseModal({ onClose }: { onClose: () => void }) {
             </div>
             <div>
               <label className="label">Currency</label>
-              <select {...register('currency')} className="input">
-                {['INR', 'USD', 'EUR', 'GBP'].map((c) => <option key={c}>{c}</option>)}
-              </select>
+              <input {...register('currency')} readOnly className="input" aria-label="Workspace currency" />
             </div>
           </div>
 
@@ -215,7 +212,7 @@ function CreateExpenseModal({ onClose }: { onClose: () => void }) {
             <button type="button" onClick={onClose} className="btn-secondary flex-1">Cancel</button>
             <button
               type="submit"
-              disabled={createMutation.isPending || isOverAllocated}
+              disabled={createMutation.isPending || isOverAllocated || (minorUnits(totalAmount) ?? 0n) <= 0n}
               className="btn-primary flex-1"
             >
               {createMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -235,7 +232,7 @@ export default function ExpensesPage() {
   const { user } = useAuth()
   const currency = user?.default_currency ?? 'INR'
 
-  const { data: expenses = [], isLoading } = useQuery({
+  const { data: expenses = [], isLoading, isError, refetch } = useQuery({
     queryKey: ['expenses', { category: categoryFilter }],
     queryFn: () =>
       expensesApi.list(categoryFilter !== 'all' ? { category: categoryFilter } : undefined),
@@ -278,6 +275,8 @@ export default function ExpensesPage() {
         <div className="flex justify-center py-16">
           <Loader2 className="h-8 w-8 animate-spin text-brand-600" />
         </div>
+      ) : isError ? (
+        <div className="card p-5" role="alert">Could not load expenses. <button onClick={() => void refetch()}>Retry</button></div>
       ) : expenses.length === 0 ? (
         <div className="card py-16 flex flex-col items-center text-slate-400 gap-3">
           <Receipt className="h-12 w-12 opacity-30" />
@@ -292,6 +291,7 @@ export default function ExpensesPage() {
                 <th className="text-left px-4 py-3 font-medium">Vendor</th>
                 <th className="text-left px-4 py-3 font-medium">Category</th>
                 <th className="text-right px-4 py-3 font-medium">Total Cost</th>
+                <th className="text-right px-4 py-3 font-medium">Paid</th>
                 <th className="text-right px-4 py-3 font-medium">Outstanding</th>
                 <th className="text-center px-4 py-3 font-medium">Status</th>
                 <th className="px-4 py-3"></th>
@@ -299,7 +299,7 @@ export default function ExpensesPage() {
             </thead>
             <tbody className="divide-y divide-slate-50">
               {expenses.map((exp) => {
-                const st = STATUS_MAP[exp.status as ExpenseStatus]
+                const st = STATUS_MAP[exp.derived_status.toLowerCase() as ExpenseStatus]
                 return (
                   <tr key={exp.id} className="hover:bg-slate-50">
                     <td className="px-6 py-4 text-slate-600">{formatDate(exp.incurred_date)}</td>
@@ -311,13 +311,16 @@ export default function ExpensesPage() {
                       {formatCurrency(exp.total_amount, exp.currency ?? currency)}
                     </td>
                     <td className="px-4 py-4 text-right text-slate-700">
-                      {formatCurrency(exp.amount_outstanding, exp.currency ?? currency)}
+                      {formatCurrency(exp.paid_total, exp.currency ?? currency)}
+                    </td>
+                    <td className="px-4 py-4 text-right text-slate-700">
+                      {formatCurrency(exp.amount_remaining, exp.currency ?? currency)}
                     </td>
                     <td className="px-4 py-4 text-center">
                       <span className={st?.cls ?? 'badge-slate'}>{st?.label ?? exp.status}</span>
                     </td>
                     <td className="px-4 py-4 text-right">
-                      {exp.status !== 'paid' && (
+                      {exp.status !== 'cancelled' && (minorUnits(exp.amount_remaining) ?? 0n) > 0n && (
                         <button
                           onClick={() => setPaymentExpense(exp)}
                           className="btn-secondary !py-1 !text-xs"

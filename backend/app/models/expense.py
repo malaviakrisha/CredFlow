@@ -138,6 +138,7 @@ class ExpensePayment(Base, UUIDMixin):
         nullable=False,
     )
     paid_date: Mapped[date] = mapped_column(Date, nullable=False)
+    idempotency_key: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     payment_method: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     reference_number: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -151,5 +152,6 @@ class ExpensePayment(Base, UUIDMixin):
 
     __table_args__ = (
         CheckConstraint("amount > 0", name="chk_exp_paid_positive"),
+        UniqueConstraint("expense_id", "idempotency_key", name="uq_expense_payment_idempotency"),
     )
 

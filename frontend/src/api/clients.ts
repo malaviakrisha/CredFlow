@@ -1,10 +1,10 @@
 import apiClient from './client'
-import type { Client, ClientCreate, ClientUpdate } from '@/types'
+import type { Client, ClientCreate, ClientListItem, ClientUpdate } from '@/types'
 
 export const clientsApi = {
   list: (includeArchived = false) =>
     apiClient
-      .get<Client[]>('/clients', { params: { include_archived: includeArchived } })
+      .get<ClientListItem[]>('/clients', { params: { include_archived: includeArchived } })
       .then((r) => r.data),
 
   get: (id: string) =>

@@ -4,7 +4,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 from uuid import UUID
-from pydantic import BaseModel, Field, ConfigDict, field_validator
+from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 from app.models.document import DocumentStatus
 from app.models.expense import ExpenseCategory
 from app.schemas.invoice import InvoiceItemCreate
@@ -50,26 +50,43 @@ class DocumentConfirmRequest(BaseModel):
     target_type: str = Field(..., pattern="^(invoice|expense)$", description="'invoice' or 'expense'")
 
     # Common fields
-    total_amount: Decimal = Field(..., gt=Decimal("0.00"), description="Total amount must be strictly positive")
-    currency: str = Field("INR", min_length=3, max_length=3)
+    total_amount: Decimal = Field(..., gt=Decimal("0.00"), max_digits=14, decimal_places=2, description="Total amount must be strictly positive")
+    currency: str = Field(..., min_length=3, max_length=3)
     issue_date: date = Field(..., description="Issue date or incurred date")
     notes: Optional[str] = None
 
     # Invoice target specific fields
     project_id: Optional[UUID] = None
-    invoice_number: Optional[str] = None
+    invoice_number: Optional[str] = Field(None, max_length=100)
     due_date: Optional[date] = None
     items: List[InvoiceItemCreate] = Field(default_factory=list)
 
     # Expense target specific fields
-    vendor_name: Optional[str] = None
+    vendor_name: Optional[str] = Field(None, max_length=150)
     category: Optional[ExpenseCategory] = ExpenseCategory.OTHER
     allocations: List[ExpenseAllocationCreate] = Field(default_factory=list)
 
     @field_validator("currency")
     @classmethod
     def normalize_currency(cls, v: str) -> str:
-        return v.strip().upper()
+        code = v.strip().upper()
+        if len(code) != 3 or not code.isascii() or not code.isalpha():
+            raise ValueError("Choose a three-letter currency code.")
+        return code
+
+    @model_validator(mode="after")
+    def validate_review(self):
+        if self.target_type == "invoice":
+            if not self.project_id or not (self.invoice_number or "").strip() or self.due_date is None:
+                raise ValueError("Review project, invoice number and due date before confirming.")
+            if self.due_date < self.issue_date:
+                raise ValueError("Due date cannot be before issue date.")
+        else:
+            if not (self.vendor_name or "").strip():
+                raise ValueError("Review the vendor name before confirming.")
+            if sum((split.allocated_amount for split in self.allocations), Decimal("0.00")) > self.total_amount:
+                raise ValueError("Project splits cannot exceed the reviewed expense total.")
+        return self
 
 
 class DocumentConfirmResponse(BaseModel):

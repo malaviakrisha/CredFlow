@@ -14,9 +14,9 @@ export const expensesApi = {
   update: (id: string, payload: Partial<ExpenseCreate>) =>
     apiClient.patch<Expense>(`/expenses/${id}`, payload).then((r) => r.data),
 
-  recordPayment: (expenseId: string, amount: string, paymentDate: string) =>
+  recordPayment: (expenseId: string, amount: string, paidDate: string, idempotencyKey: string) =>
     apiClient
-      .post(`/expenses/${expenseId}/payments`, { amount, payment_date: paymentDate })
+      .post(`/expenses/${expenseId}/payments`, { amount, paid_date: paidDate, idempotency_key: idempotencyKey })
       .then((r) => r.data),
 }
 

@@ -58,16 +58,12 @@ def get_authenticated_user_context():
 
 def create_minimal_pdf_bytes(text_content: str = "Invoice INV-999 Total: 50000.00") -> bytes:
     """Generate minimal valid PDF bytes with header and text."""
-    pdf_content = (
-        b"%PDF-1.4\n"
-        b"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
-        b"2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n"
-        b"3 0 obj<</Type/Page/MediaBox[0 0 612 792]/Parent 2 0 R/Resources<<>>>>endobj\n"
-        b"xref\n0 4\n0000000000 65535 f\n0000000010 00000 n\n0000000053 00000 n\n0000000102 00000 n\n"
-        b"trailer<</Size 4/Root 1 0 R>>\nstartxref\n178\n%%EOF\n"
-    )
-    # Append unique marker so hash is distinct across tests
-    return pdf_content + f"\n% Comment: {text_content} - {uuid.uuid4().hex}".encode("utf-8")
+    import fitz
+
+    with fitz.open() as document:
+        page = document.new_page()
+        page.insert_text((72, 80), f"{text_content} {uuid.uuid4().hex}")
+        return document.tobytes()
 
 
 def test_document_upload_validation_and_duplicate_detection():
@@ -77,7 +73,7 @@ def test_document_upload_validation_and_duplicate_detection():
     # 1. Disallowed extension
     bad_ext_res = client.post(
         "/api/v1/documents/upload",
-        files={"file": ("malicious.exe", b"MZ\x90\x00executable content", "application/octet-stream")},
+        files={"file": ("notes.txt", b"plain notes for upload validation", "text/plain")},
     )
     assert bad_ext_res.status_code == 400
 
@@ -110,17 +106,24 @@ def test_document_upload_validation_and_duplicate_detection():
         "/api/v1/documents/upload",
         files={"file": ("valid_invoice_copy.pdf", pdf_bytes, "application/pdf")},
     )
-    assert dup_res.status_code == 409
-    assert "Duplicate document" in dup_res.json()["detail"]
+    assert dup_res.status_code == 201
+    assert dup_res.json()["id"] == doc_id
 
-    # 5. List documents
+    # 5. Only the owner can open the private preview in local development.
+    preview = client.get(doc["preview_url"])
+    assert preview.status_code == 200
+    assert preview.content == pdf_bytes
+    other_client = get_authenticated_user_context()["client"]
+    assert other_client.get(doc["preview_url"]).status_code == 404
+
+    # 6. List documents
     list_res = client.get("/api/v1/documents")
     assert list_res.status_code == 200
     items = list_res.json()
     assert len(items) >= 1
     assert any(i["id"] == doc_id for i in items)
 
-    # 6. Reject document
+    # 7. Reject document
     rej_res = client.delete(f"/api/v1/documents/{doc_id}")
     assert rej_res.status_code == 200
     detail_after_rej = client.get(f"/api/v1/documents/{doc_id}").json()
@@ -149,11 +152,20 @@ def test_document_confirmation_to_invoice():
         "project_id": project_id,
         "invoice_number": inv_number,
         "issue_date": today.isoformat(),
+        "due_date": today.isoformat(),
         "total_amount": "75000.00",
         "currency": "INR",
         "notes": "Confirmed from client_invoice.pdf",
     }
-    confirm_res = client.post(f"/api/v1/documents/{doc_id}/confirm", json=confirm_payload)
+    itemized = {**confirm_payload, "items": [
+        {"description": "Consulting", "quantity": "1", "unit_price": "100.00", "tax_rate": "12"},
+    ]}
+    mismatch = client.post(f"/api/v1/documents/{doc_id}/confirm", json=itemized)
+    assert mismatch.status_code == 422
+    assert all(row["invoice_number"] != inv_number for row in client.get("/api/v1/invoices").json())
+
+    itemized["total_amount"] = "112.00"
+    confirm_res = client.post(f"/api/v1/documents/{doc_id}/confirm", json=itemized)
     assert confirm_res.status_code == 200
     conf_data = confirm_res.json()
     assert conf_data["confirmed_target_type"] == "invoice"
@@ -165,12 +177,15 @@ def test_document_confirmation_to_invoice():
     assert inv_res.status_code == 200
     inv = inv_res.json()
     assert inv["invoice_number"] == inv_number
-    assert inv["total_amount"] == "75000.00"
+    assert inv["total_amount"] == "112.00"
+    assert inv["tax_amount"] == "12.00"
     assert inv["project_id"] == project_id
 
-    # 4. Attempt to re-confirm already confirmed document must fail
-    re_conf = client.post(f"/api/v1/documents/{doc_id}/confirm", json=confirm_payload)
-    assert re_conf.status_code == 400
+    # 4. Retried confirmation returns the existing linked invoice, not a new one.
+    re_conf = client.post(f"/api/v1/documents/{doc_id}/confirm", json=itemized)
+    assert re_conf.status_code == 200
+    assert re_conf.json()["confirmed_target_id"] == created_inv_id
+    assert client.delete(f"/api/v1/documents/{doc_id}").status_code == 409
 
 
 def test_document_confirmation_to_expense():
@@ -214,6 +229,7 @@ def test_document_confirmation_to_expense():
     assert exp["category"] == "subcontractor"
     assert exp["total_amount"] == "18000.00"
     assert exp["allocated_total"] == "18000.00"
+    assert exp["paid_total"] == "0.00"
 
     # 4. Verify Project costs_incurred reflects the confirmed expense
     proj_res = client.get(f"/api/v1/projects/{project_id}")

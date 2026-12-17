@@ -9,6 +9,8 @@ import { clientsApi } from '@/api/clients'
 import { projectsApi } from '@/api/projects'
 import type { Invoice, InvoiceStatus } from '@/types'
 import { formatCurrency, formatDate } from '@/utils/format'
+import { decimalMoney, invoiceLineMinor, minorUnits } from '@/utils/money'
+import { refreshFinancialViews } from '@/utils/financialCache'
 import { useAuth } from '@/hooks/useAuth'
 import RecordPaymentModal from './RecordPaymentModal'
 
@@ -19,19 +21,22 @@ const STATUS_MAP: Record<InvoiceStatus, { label: string; cls: string }> = {
   paid: { label: 'Paid', cls: 'badge-green' },
   overdue: { label: 'Overdue', cls: 'badge-red' },
   cancelled: { label: 'Cancelled', cls: 'badge-slate' },
+  draft: { label: 'Draft', cls: 'badge-slate' },
+  disputed: { label: 'Disputed', cls: 'badge-yellow' },
+  written_off: { label: 'Written off', cls: 'badge-slate' },
 }
 
 // ─── Create Invoice Schema ────────────────────────────────────
 const lineItemSchema = z.object({
   description: z.string().min(1, 'Required'),
-  quantity: z.string().regex(/^\d+(\.\d+)?$/, 'Number required'),
+  quantity: z.string().regex(/^\d{1,8}(\.\d{1,2})?$/, 'Quantity has at most two decimals').refine(v => (minorUnits(v) ?? 0n) > 0n, 'Quantity must be positive'),
   unit_price: z.string().regex(/^\d+(\.\d{1,2})?$/, 'Amount required'),
 })
 
 const invoiceSchema = z.object({
   invoice_number: z.string().min(1, 'Invoice number is required'),
   client_id: z.string().optional(),
-  project_id: z.string().optional(),
+  project_id: z.string().min(1, 'Select a project'),
   issue_date: z.string().min(1, 'Issue date required'),
   due_date: z.string().min(1, 'Due date required'),
   currency: z.string().default('INR'),
@@ -59,6 +64,7 @@ function CreateInvoiceModal({ onClose }: { onClose: () => void }) {
     handleSubmit,
     control,
     watch,
+    setValue,
     formState: { errors },
   } = useForm<InvoiceForm>({
     resolver: zodResolver(invoiceSchema),
@@ -73,16 +79,14 @@ function CreateInvoiceModal({ onClose }: { onClose: () => void }) {
 
   const createMutation = useMutation({
     mutationFn: invoicesApi.create,
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['invoices'] }); onClose() },
+    onSuccess: () => { void refreshFinancialViews(qc); onClose() },
   })
 
   // Live total preview
+  const selectedClient = watch('client_id')
+  const workspaceCurrency = user?.default_currency ?? 'INR'
   const lineItems = watch('line_items')
-  const previewTotal = lineItems.reduce((sum, item) => {
-    const qty = parseFloat(item.quantity) || 0
-    const price = parseFloat(item.unit_price) || 0
-    return sum + qty * price
-  }, 0)
+  const previewTotal = lineItems.reduce((sum, item) => sum + invoiceLineMinor(item.quantity, item.unit_price), 0n)
 
   const onSubmit = (data: InvoiceForm) => {
     if (!data.project_id) {
@@ -102,9 +106,8 @@ function CreateInvoiceModal({ onClose }: { onClose: () => void }) {
         unit_price: li.unit_price,
         tax_rate: '0.00',
       })),
-      line_items: data.line_items,
     }
-    createMutation.mutate(payload as any)
+    createMutation.mutate(payload)
   }
 
   return (
@@ -125,16 +128,14 @@ function CreateInvoiceModal({ onClose }: { onClose: () => void }) {
             </div>
             <div>
               <label className="label">Currency</label>
-              <select {...register('currency')} className="input">
-                {['INR', 'USD', 'EUR', 'GBP'].map((c) => <option key={c}>{c}</option>)}
-              </select>
+              <input {...register('currency')} readOnly className="input" aria-label="Workspace currency" />
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="label">Client</label>
-              <select {...register('client_id')} className="input">
+              <select {...register('client_id', { onChange: () => setValue('project_id', '') })} className="input">
                 <option value="">None</option>
                 {clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
@@ -143,8 +144,9 @@ function CreateInvoiceModal({ onClose }: { onClose: () => void }) {
               <label className="label">Project</label>
               <select {...register('project_id')} className="input">
                 <option value="">None</option>
-                {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                {projects.filter(p => p.currency === workspaceCurrency && (!selectedClient || p.client_id === selectedClient)).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
+              {errors.project_id && <p className="error-text">{errors.project_id.message}</p>}
             </div>
           </div>
 
@@ -186,8 +188,7 @@ function CreateInvoiceModal({ onClose }: { onClose: () => void }) {
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {fields.map((field, idx) => {
-                    const qty = parseFloat(watch(`line_items.${idx}.quantity`)) || 0
-                    const price = parseFloat(watch(`line_items.${idx}.unit_price`)) || 0
+                    const amount = invoiceLineMinor(watch(`line_items.${idx}.quantity`), watch(`line_items.${idx}.unit_price`))
                     return (
                       <tr key={field.id}>
                         <td className="px-3 py-2">
@@ -211,7 +212,7 @@ function CreateInvoiceModal({ onClose }: { onClose: () => void }) {
                           />
                         </td>
                         <td className="px-3 py-2 text-right text-slate-700 font-medium">
-                          {formatCurrency((qty * price).toFixed(2), watch('currency'))}
+                          {formatCurrency(decimalMoney(amount), watch('currency'))}
                         </td>
                         <td className="px-2 py-2">
                           <button
@@ -233,7 +234,7 @@ function CreateInvoiceModal({ onClose }: { onClose: () => void }) {
                       Total
                     </td>
                     <td className="px-3 py-2 text-right text-base font-bold text-slate-900">
-                      {formatCurrency(previewTotal.toFixed(2), watch('currency'))}
+                      {formatCurrency(decimalMoney(previewTotal), watch('currency'))}
                     </td>
                     <td></td>
                   </tr>
@@ -273,15 +274,15 @@ export default function InvoicesPage() {
   const { user } = useAuth()
   const currency = user?.default_currency ?? 'INR'
 
-  const { data: invoices = [], isLoading } = useQuery({
+  const { data: invoices = [], isLoading, isError, refetch } = useQuery({
     queryKey: ['invoices', { status: statusFilter }],
     queryFn: () =>
-      invoicesApi.list(statusFilter !== 'all' ? { status: statusFilter } : undefined),
+      invoicesApi.list(statusFilter !== 'all' ? { derived_status: statusFilter } : undefined),
   })
 
   const cancelMutation = useMutation({
     mutationFn: (id: string) => invoicesApi.cancel(id),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['invoices'] }),
+    onSuccess: () => { void refreshFinancialViews(qc) },
   })
 
   const statusOptions: Array<{ value: InvoiceStatus | 'all'; label: string }> = [
@@ -291,6 +292,8 @@ export default function InvoicesPage() {
     { value: 'paid', label: 'Paid' },
     { value: 'overdue', label: 'Overdue' },
     { value: 'cancelled', label: 'Cancelled' },
+    { value: 'disputed', label: 'Disputed' },
+    { value: 'written_off', label: 'Written off' },
   ]
 
   return (
@@ -305,6 +308,7 @@ export default function InvoicesPage() {
         </button>
       </div>
 
+      {cancelMutation.error ? <p className="error-text" role="alert">{cancelMutation.error.message}</p> : null}
       {/* Status Filter */}
       <div className="flex gap-2 flex-wrap">
         {statusOptions.map(({ value, label }) => (
@@ -324,6 +328,8 @@ export default function InvoicesPage() {
 
       {isLoading ? (
         <div className="flex justify-center py-16"><Loader2 className="h-8 w-8 animate-spin text-brand-600" /></div>
+      ) : isError ? (
+        <div className="card p-5" role="alert">Could not load invoices. <button onClick={() => void refetch()}>Retry</button></div>
       ) : invoices.length === 0 ? (
         <div className="card py-16 flex flex-col items-center text-slate-400 gap-3">
           <FileText className="h-12 w-12 opacity-30" />
@@ -346,7 +352,8 @@ export default function InvoicesPage() {
             </thead>
             <tbody className="divide-y divide-slate-50">
               {invoices.map((inv) => {
-                const st = STATUS_MAP[inv.status as InvoiceStatus]
+                const derived = inv.derived_status.toLowerCase() as InvoiceStatus
+                const st = STATUS_MAP[derived]
                 return (
                   <tr key={inv.id} className="hover:bg-slate-50">
                     <td className="px-6 py-4 font-medium text-slate-900">{inv.invoice_number}</td>
@@ -360,14 +367,14 @@ export default function InvoicesPage() {
                       {formatCurrency(inv.total_amount, inv.currency ?? currency)}
                     </td>
                     <td className="px-4 py-4 text-right text-slate-700">
-                      {formatCurrency(inv.amount_outstanding, inv.currency ?? currency)}
+                      {formatCurrency(inv.amount_due, inv.currency ?? currency)}
                     </td>
                     <td className="px-4 py-4 text-center">
-                      <span className={st?.cls ?? 'badge-slate'}>{st?.label ?? inv.status}</span>
+                      <span className={st?.cls ?? 'badge-slate'}>{st?.label ?? inv.derived_status}</span>
                     </td>
                     <td className="px-4 py-4">
                       <div className="flex gap-1">
-                        {inv.status !== 'paid' && inv.status !== 'cancelled' && (
+                        {inv.status === 'issued' && (minorUnits(inv.amount_due) ?? 0n) > 0n && (
                           <button
                             onClick={() => setPaymentInvoice(inv)}
                             className="btn-secondary !py-1 !text-xs"
@@ -377,7 +384,7 @@ export default function InvoicesPage() {
                         )}
                         {inv.status !== 'cancelled' && (
                           <button
-                            onClick={() => cancelMutation.mutate(inv.id)}
+                            onClick={() => { if (window.confirm('Cancel this invoice?')) cancelMutation.mutate(inv.id) }}
                             className="btn-ghost !py-1 !text-xs text-red-500"
                           >
                             Cancel

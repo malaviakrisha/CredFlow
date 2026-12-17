@@ -10,9 +10,9 @@ from app.models.invoice import InvoiceStatus
 
 class InvoiceItemCreate(BaseModel):
     description: str = Field(..., min_length=1, description="Description of service or deliverable")
-    quantity: Decimal = Field(Decimal("1.00"), gt=Decimal("0.00"), description="Quantity must be greater than 0")
-    unit_price: Decimal = Field(..., ge=Decimal("0.00"), description="Unit price per item")
-    tax_rate: Decimal = Field(Decimal("0.00"), ge=Decimal("0.00"), description="Tax rate percentage (e.g. 18.00)")
+    quantity: Decimal = Field(Decimal("1.00"), gt=Decimal("0.00"), max_digits=10, decimal_places=2, description="Quantity must be greater than 0")
+    unit_price: Decimal = Field(..., ge=Decimal("0.00"), max_digits=14, decimal_places=2, description="Unit price per item")
+    tax_rate: Decimal = Field(Decimal("0.00"), ge=Decimal("0.00"), max_digits=5, decimal_places=2, description="Tax rate percentage (e.g. 18.00)")
 
 
 class InvoiceItemOut(BaseModel):
@@ -33,7 +33,7 @@ class InvoiceCreate(BaseModel):
     issue_date: date
     due_date: date
     items: List[InvoiceItemCreate] = Field(..., min_length=1, description="At least one item required")
-    currency: str = Field("INR", min_length=3, max_length=3)
+    currency: Optional[str] = Field(None, pattern=r'^[A-Za-z]{3}$')
     notes: Optional[str] = None
 
     @field_validator("invoice_number")
@@ -43,8 +43,8 @@ class InvoiceCreate(BaseModel):
 
     @field_validator("currency")
     @classmethod
-    def normalize_currency(cls, v: str) -> str:
-        return v.strip().upper()
+    def normalize_currency(cls, v: Optional[str]) -> Optional[str]:
+        return v.strip().upper() if v else None
 
     @model_validator(mode="before")
     @classmethod

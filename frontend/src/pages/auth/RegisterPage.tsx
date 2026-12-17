@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { Link, Navigate } from 'react-router-dom'
 import { TrendingUp, Loader2 } from 'lucide-react'
 import { useAuth } from '@/hooks/useAuth'
-import axios from 'axios'
+import { getApiErrorMessage } from '@/api/client'
 
 const registerSchema = z
   .object({
@@ -50,10 +50,7 @@ export default function RegisterPage() {
       void _
       await registerAsync(payload)
     } catch (err) {
-      const msg = axios.isAxiosError(err)
-        ? err.response?.data?.error?.message ?? err.response?.data?.detail ?? 'Registration failed'
-        : 'Registration failed'
-      setError('root', { message: msg })
+      setError('root', { message: getApiErrorMessage(err, 'Registration failed. Please try again.') })
     }
   }
 

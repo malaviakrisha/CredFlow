@@ -82,3 +82,81 @@ def test_heuristic_parser_direct_text():
     tot_match = re.search(r"(?i)\b(?:total\s*(?:amount|due)?|grand\s*total)[\s:₹$€£]*([0-9,]+\.[0-9]{2})", sample_text)
     assert tot_match is not None
     assert OCRParser.normalize_amount(tot_match.group(1)) == Decimal("118000.00")
+
+
+def test_unknown_financial_fields_are_not_guessed(monkeypatch):
+    monkeypatch.setattr(
+        OCRParser, "extract_text",
+        lambda *args: ("Example Vendor\nDate: 03/04/2026\nTotal: $42.00", []),
+    )
+    result = OCRParser.parse(b"synthetic text", "application/pdf")
+    fields = result["extracted_data"]
+    assert fields["issue_date"] is None
+    assert fields["due_date"] is None
+    assert fields["currency"] is None
+    assert fields["tax_amount"] is None
+    assert any("ambiguous" in warning for warning in result["warnings"])
+
+
+def test_scan_is_page_bounded_and_reaches_local_ocr(monkeypatch):
+    import io
+    from types import SimpleNamespace
+
+    fitz = pytest.importorskip("fitz")
+    pillow = pytest.importorskip("PIL.Image")
+    from app.services import ocr_parser
+
+    with pillow.new("RGB", (400, 100), color="white") as image:
+        stream = io.BytesIO()
+        image.save(stream, format="PNG")
+    with fitz.open() as pdf:
+        for _ in range(5):
+            page = pdf.new_page()
+            page.insert_image(fitz.Rect(10, 10, 410, 110), stream=stream.getvalue())
+        scan = pdf.tobytes()
+    deadlines = []
+
+    def fake_ocr(image, *, timeout):
+        assert max(image.size) <= 1600
+        deadlines.append(timeout)
+        return "Vendor\nDate: 2026-10-08\nTotal Amount: INR 42.00"
+
+    monkeypatch.setattr(ocr_parser, "pytesseract", SimpleNamespace(image_to_string=fake_ocr))
+    result = OCRParser.parse(scan, "application/pdf")
+    assert deadlines == [OCRParser.OCR_TIMEOUT_SECONDS] * OCRParser.MAX_PDF_PAGES
+    assert result["extracted_data"]["currency"] == "INR"
+    assert result["extracted_data"]["total_amount"] == "42.00"
+    assert any("first 3" in warning for warning in result["warnings"])
+
+
+def test_synthetic_rasterized_pdf_with_real_tesseract():
+    import io
+    import shutil
+
+    fitz = pytest.importorskip("fitz")
+    p = pytest.importorskip("PIL.Image")
+    draw_module = pytest.importorskip("PIL.ImageDraw")
+    font_module = pytest.importorskip("PIL.ImageFont")
+    pytest.importorskip("pytesseract")
+    if not shutil.which("tesseract"):
+        pytest.skip("Local free Tesseract binary not installed")
+    try:
+        font = font_module.truetype("DejaVuSans.ttf", 36)
+    except OSError:
+        pytest.skip("Synthetic test font unavailable")
+    with p.new("RGB", (1200, 420), "white") as image:
+        draw = draw_module.Draw(image)
+        draw.multiline_text(
+            (35, 35), "Sample Vendor\nIssue Date: 2026-10-08\nTotal Amount: INR 42.00",
+            fill="black", font=font, spacing=14,
+        )
+        stream = io.BytesIO()
+        image.save(stream, format="PNG")
+    with fitz.open() as pdf:
+        page = pdf.new_page(width=600, height=210)
+        page.insert_image(page.rect, stream=stream.getvalue())
+        scan = pdf.tobytes()
+    result = OCRParser.parse(scan, "application/pdf")
+    assert result["extracted_data"]["issue_date"] == "2026-10-08"
+    assert result["extracted_data"]["total_amount"] == "42.00"
+    assert result["extracted_data"]["currency"] == "INR"

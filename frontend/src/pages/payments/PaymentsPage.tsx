@@ -1,16 +1,20 @@
+import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { CreditCard, RotateCcw, Loader2 } from 'lucide-react'
 import { paymentsApi } from '@/api/payments'
 import type { Payment } from '@/types'
 import { formatCurrency, formatDate } from '@/utils/format'
+import { refreshFinancialViews } from '@/utils/financialCache'
 import { useAuth } from '@/hooks/useAuth'
 
 export default function PaymentsPage() {
   const qc = useQueryClient()
+  const [selected, setSelected] = useState<string | null>(null)
+  const detail = useQuery({ queryKey: ['payments', selected], queryFn: () => paymentsApi.get(selected!), enabled: !!selected })
   const { user } = useAuth()
   const currency = user?.default_currency ?? 'INR'
 
-  const { data: payments = [], isLoading } = useQuery({
+  const { data: payments = [], isLoading, isError, refetch } = useQuery({
     queryKey: ['payments'],
     queryFn: () => paymentsApi.list(),
   })
@@ -18,14 +22,12 @@ export default function PaymentsPage() {
   const reverseMutation = useMutation({
     mutationFn: (id: string) => paymentsApi.reverse(id),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['payments'] })
-      qc.invalidateQueries({ queryKey: ['invoices'] })
-      qc.invalidateQueries({ queryKey: ['analytics'] })
+      void refreshFinancialViews(qc)
     },
   })
 
   const handleReverse = (p: Payment) => {
-    if (confirm(`Are you sure you want to reverse payment of ${formatCurrency(p.amount, currency)}? This will atomically restore all allocated invoice balances.`)) {
+    if (confirm(`Are you sure you want to reverse payment of ${formatCurrency(p.amount, p.currency ?? currency)}? Use this only to correct a recording error. It does not send a refund.`)) {
       reverseMutation.mutate(p.id)
     }
   }
@@ -41,10 +43,20 @@ export default function PaymentsPage() {
         </div>
       </div>
 
+      {reverseMutation.error ? <p role="alert" className="error-text">{reverseMutation.error.message}</p> : null}
+      {selected ? <section className="card p-5 space-y-2" aria-label="Receipt details">
+        <button className="btn-secondary" onClick={() => setSelected(null)}>Close details</button>
+        {detail.isLoading ? <p>Loading receipt…</p> : detail.isError ? <p role="alert">Could not load receipt details.</p> : detail.data ? <>
+          <p>Allocated: {formatCurrency(detail.data.allocated_total, detail.data.currency)}; Unallocated: {formatCurrency(detail.data.unallocated_amount, detail.data.currency)}</p>
+          <ul>{detail.data.allocations?.map(a => <li key={a.invoice_id}>{a.invoice_number ?? a.invoice_id}: {formatCurrency(a.allocated_amount, detail.data.currency)}</li>)}</ul>
+        </> : null}
+      </section> : null}
       {isLoading ? (
         <div className="flex justify-center py-16">
           <Loader2 className="h-8 w-8 animate-spin text-brand-600" />
         </div>
+      ) : isError ? (
+        <div className="card p-5" role="alert">Could not load receipts. <button onClick={() => void refetch()}>Retry</button></div>
       ) : payments.length === 0 ? (
         <div className="card py-16 flex flex-col items-center text-slate-400 gap-3">
           <CreditCard className="h-12 w-12 opacity-30" />
@@ -66,7 +78,7 @@ export default function PaymentsPage() {
             </thead>
             <tbody className="divide-y divide-slate-50">
               {payments.map((p) => {
-                const isReversed = p.status === 'reversed'
+                const isReversed = p.is_reversed
                 return (
                   <tr key={p.id} className="hover:bg-slate-50">
                     <td className="px-6 py-4 text-slate-600">{formatDate(p.payment_date)}</td>
@@ -77,7 +89,7 @@ export default function PaymentsPage() {
                       {p.payment_method ? p.payment_method.replace('_', ' ') : '—'}
                     </td>
                     <td className="px-4 py-4 text-right font-semibold text-slate-900">
-                      {formatCurrency(p.amount, currency)}
+                      {formatCurrency(p.amount, p.currency ?? currency)}
                     </td>
                     <td className="px-4 py-4 text-center">
                       <span className={isReversed ? 'badge-red' : 'badge-green'}>
@@ -85,7 +97,7 @@ export default function PaymentsPage() {
                       </span>
                     </td>
                     <td className="px-4 py-4 text-center text-slate-500">
-                      {p.allocations?.length || 0} invoice{p.allocations?.length === 1 ? '' : 's'}
+                      <button className="btn-ghost !text-xs" onClick={() => setSelected(p.id)}>View details</button>
                     </td>
                     <td className="px-4 py-4 text-right">
                       {!isReversed && (

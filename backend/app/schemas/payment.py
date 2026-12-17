@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, ConfigDict, field_validator
 
 class PaymentAllocationCreate(BaseModel):
     invoice_id: UUID
-    allocated_amount: Decimal = Field(..., gt=Decimal("0.00"), description="Allocated amount must be positive")
+    allocated_amount: Decimal = Field(..., gt=Decimal("0.00"), max_digits=14, decimal_places=2, description="Allocated amount must be positive")
 
 
 class PaymentAllocationOut(BaseModel):
@@ -25,11 +25,11 @@ class PaymentAllocationOut(BaseModel):
 
 class PaymentCreate(BaseModel):
     client_id: Optional[UUID] = None
-    amount: Decimal = Field(..., gt=Decimal("0.00"), description="Payment amount must be greater than zero")
+    amount: Decimal = Field(..., gt=Decimal("0.00"), max_digits=14, decimal_places=2, description="Payment amount must be greater than zero")
     payment_date: date
     payment_method: Optional[str] = Field(None, max_length=50)
     reference_number: Optional[str] = Field(None, max_length=100)
-    currency: str = Field("INR", min_length=3, max_length=3)
+    currency: Optional[str] = Field(None, pattern=r'^[A-Za-z]{3}$')
     notes: Optional[str] = None
     idempotency_key: Optional[str] = Field(None, max_length=100)
     allocations: List[PaymentAllocationCreate] = Field(
@@ -39,8 +39,8 @@ class PaymentCreate(BaseModel):
 
     @field_validator("currency")
     @classmethod
-    def normalize_currency(cls, v: str) -> str:
-        return v.strip().upper()
+    def normalize_currency(cls, v: Optional[str]) -> Optional[str]:
+        return v.strip().upper() if v else None
 
 
 class PaymentOut(BaseModel):

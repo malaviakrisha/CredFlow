@@ -1,4 +1,5 @@
-import { useState, useRef } from 'react'
+import { useEffect, useState, useRef } from 'react'
+import { Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   UploadCloud,
@@ -10,15 +11,15 @@ import {
   FileText,
   AlertTriangle,
   ExternalLink,
-  Trash2,
   Eye,
   X,
 } from 'lucide-react'
 import { documentsApi } from '@/api/documents'
 import { projectsApi } from '@/api/projects'
+import { invoicesApi } from '@/api/invoices'
+import { expensesApi } from '@/api/expenses'
 import type { DocumentConfirm, DocumentTargetType, ExpenseCategory } from '@/types'
 import { formatDate, formatFileSize } from '@/utils/format'
-import { useAuth } from '@/hooks/useAuth'
 import axios from 'axios'
 
 const STATUS_CONFIG: Record<
@@ -30,436 +31,360 @@ const STATUS_CONFIG: Record<
   rejected: { label: 'Rejected', cls: 'badge-red', icon: XCircle },
   processing: { label: 'Processing', cls: 'badge-blue', icon: Loader2 },
   pending: { label: 'Pending', cls: 'badge-slate', icon: Clock },
+  uploaded: { label: 'Uploaded', cls: 'badge-slate', icon: Clock },
+  queued: { label: 'Queued', cls: 'badge-slate', icon: Clock },
+  failed: { label: 'OCR needs help', cls: 'badge-red', icon: AlertTriangle },
 }
 
-// ─── Split Screen HITL Review Studio Modal ──────────────────────────────
-function ReviewStudioModal({
-  docId,
-  onClose,
-}: {
-  docId: string
-  onClose: () => void
-}) {
-  const qc = useQueryClient()
-  const { user } = useAuth()
+function errorText(error: unknown, fallback: string): string {
+  if (axios.isAxiosError(error)) {
+    const data = error.response?.data
+    if (typeof data?.detail === 'string') return data.detail
+    if (typeof data?.error?.details?.[0]?.msg === 'string') return data.error.details[0].msg
+    if (typeof data?.error?.message === 'string') return data.error.message
+  }
+  return fallback
+}
 
-  const { data: doc, isLoading: isDocLoading } = useQuery({
+function ReviewStudioModal({ docId, onClose }: { docId: string; onClose: () => void }) {
+  const qc = useQueryClient()
+  const { data: doc, isLoading, error: docError, refetch } = useQuery({
     queryKey: ['document', docId],
     queryFn: () => documentsApi.get(docId),
   })
-
   const { data: projects = [] } = useQuery({
     queryKey: ['projects'],
     queryFn: () => projectsApi.list(),
   })
-
-  const ext = doc?.latest_extraction?.extracted_data
-  const [targetType, setTargetType] = useState<DocumentTargetType>('invoice')
+  const [targetType, setTargetType] = useState<DocumentTargetType>('expense')
+  const [invoiceMode, setInvoiceMode] = useState<'total' | 'items'>('total')
   const [totalAmount, setTotalAmount] = useState('')
-  const [currency, setCurrency] = useState(user?.default_currency ?? 'INR')
-  const [issueDate, setIssueDate] = useState(new Date().toISOString().split('T')[0])
+  const [currency, setCurrency] = useState('')
+  const [issueDate, setIssueDate] = useState('')
   const [dueDate, setDueDate] = useState('')
   const [invoiceNumber, setInvoiceNumber] = useState('')
   const [vendorName, setVendorName] = useState('')
   const [projectId, setProjectId] = useState('')
-  const [category, setCategory] = useState<ExpenseCategory>('software_license')
+  const [category, setCategory] = useState<ExpenseCategory>('other')
   const [notes, setNotes] = useState('')
-  const [initialized, setInitialized] = useState(false)
+  const [items, setItems] = useState<NonNullable<DocumentConfirm['items']>>([
+    { description: '', quantity: '1', unit_price: '', tax_rate: '' },
+  ])
+  const [allocations, setAllocations] = useState<NonNullable<DocumentConfirm['allocations']>>([])
+  const [previewSrc, setPreviewSrc] = useState<string>()
+  const [previewError, setPreviewError] = useState(false)
+  const [previewAttempt, setPreviewAttempt] = useState(0)
+  const [reviewed, setReviewed] = useState(false)
+  const extraction = doc?.latest_extraction
 
-  // Pre-fill fields once doc loads
-  if (doc && !initialized) {
-    if (ext) {
-      if (ext.total_amount) setTotalAmount(String(ext.total_amount))
-      if (ext.currency) setCurrency(String(ext.currency))
-      const parsedDate = ext.issue_date || ext.date
-      if (parsedDate) {
-        setIssueDate(String(parsedDate))
-        setDueDate(String(parsedDate))
-      }
-      if (ext.due_date) setDueDate(String(ext.due_date))
-      if (ext.invoice_number) setInvoiceNumber(String(ext.invoice_number))
-      if (ext.vendor_name) setVendorName(String(ext.vendor_name))
+  useEffect(() => {
+    const ext = extraction?.extracted_data
+    if (!ext) return
+    setTotalAmount((value) => value || String(ext.total_amount ?? ''))
+    setInvoiceNumber((value) => value || String(ext.invoice_number ?? ''))
+    setVendorName((value) => value || String(ext.vendor_name ?? ''))
+    if (extraction.parser_version === 'credflow-ocr-v1.1') {
+      setCurrency((value) => value || String(ext.currency ?? ''))
+      setIssueDate((value) => value || String(ext.issue_date ?? ''))
+      setDueDate((value) => value || String(ext.due_date ?? ''))
     }
-    setInitialized(true)
-  }
+  }, [extraction])
+
+  useEffect(() => {
+    const link = doc?.preview_url
+    setPreviewError(false)
+    setPreviewSrc(undefined)
+    if (!link) return
+    if (!link.startsWith('/')) {
+      if (link.startsWith('https://')) setPreviewSrc(link)
+      else setPreviewError(true)
+      return
+    }
+    let active = true
+    let objectUrl: string | undefined
+    documentsApi.loadPrivatePreview(docId).then((blob) => {
+      if (active) {
+        objectUrl = URL.createObjectURL(blob)
+        setPreviewSrc(objectUrl)
+      }
+    }).catch(() => { if (active) setPreviewError(true) })
+    return () => {
+      active = false
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [doc?.preview_url, docId, previewAttempt])
 
   const confirmMutation = useMutation({
     mutationFn: (payload: DocumentConfirm) => documentsApi.confirm(docId, payload),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['documents'] })
-      qc.invalidateQueries({ queryKey: ['invoices'] })
-      qc.invalidateQueries({ queryKey: ['expenses'] })
-      qc.invalidateQueries({ queryKey: ['analytics'] })
-      onClose()
+      for (const key of ['document', 'documents', 'invoices', 'expenses', 'analytics', 'projects', 'clients']) {
+        void qc.invalidateQueries({ queryKey: [key] })
+      }
     },
   })
-
+  const retryMutation = useMutation({
+    mutationFn: () => documentsApi.retry(docId),
+    onSuccess: (updatedDoc) => {
+      qc.setQueryData(['document', docId], updatedDoc)
+      void qc.invalidateQueries({ queryKey: ['documents'] })
+      setReviewed(false)
+    },
+  })
   const rejectMutation = useMutation({
     mutationFn: () => documentsApi.reject(docId),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['documents'] })
+      void qc.invalidateQueries({ queryKey: ['documents'] })
       onClose()
     },
   })
 
-  const handleConfirm = (e: React.FormEvent) => {
-    e.preventDefault()
-    const payload: DocumentConfirm = {
-      target_type: targetType,
+  const linkedType = confirmMutation.data?.confirmed_target_type ?? extraction?.confirmed_target_type
+  const linkedId = confirmMutation.data?.confirmed_target_id ?? extraction?.confirmed_target_id
+  const isConfirmed = doc?.status === 'confirmed' || confirmMutation.isSuccess
+  const linked = useQuery({
+    queryKey: ['document-target', linkedType, linkedId],
+    queryFn: async () => linkedType === 'invoice'
+      ? { type: 'invoice' as const, data: await invoicesApi.get(linkedId!) }
+      : { type: 'expense' as const, data: await expensesApi.get(linkedId!) },
+    enabled: Boolean(isConfirmed && linkedId && (linkedType === 'invoice' || linkedType === 'expense')),
+  })
+
+  const handleConfirm = (event: React.FormEvent) => {
+    event.preventDefault()
+    if (!reviewed) return
+    const common = {
       total_amount: totalAmount,
-      currency,
+      currency: currency.trim().toUpperCase(),
       issue_date: issueDate,
-      notes: notes || undefined,
+      notes: notes.trim() || undefined,
     }
-    if (targetType === 'invoice') {
-      payload.project_id = projectId || undefined
-      payload.invoice_number = invoiceNumber || undefined
-      payload.due_date = dueDate || issueDate
-    } else {
-      payload.vendor_name = vendorName || undefined
-      payload.category = category
-    }
-    confirmMutation.mutate(payload)
+    confirmMutation.mutate(targetType === 'invoice'
+      ? { ...common, target_type: 'invoice', project_id: projectId, invoice_number: invoiceNumber.trim(),
+          due_date: dueDate, items: invoiceMode === 'items' ? items : [] }
+      : { ...common, target_type: 'expense', vendor_name: vendorName.trim(), category, allocations })
   }
 
-  if (isDocLoading || !doc) {
+  if (!doc) {
     return (
-      <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-        <div className="bg-white rounded-2xl p-8 flex items-center gap-3">
-          <Loader2 className="h-6 w-6 animate-spin text-brand-600" />
-          <p className="text-sm font-medium text-slate-700">Loading Review Studio…</p>
+      <div className="fixed inset-0 bg-black/60 z-50 grid place-items-center p-4">
+        <div className="bg-white rounded-2xl p-8 space-y-4">
+          <p>{isLoading ? 'Loading Review Studio…' : errorText(docError, 'Could not load this document.')}</p>
+          {!isLoading && <button onClick={() => void refetch()} className="btn-secondary">Try again</button>}
+          <button onClick={onClose} className="btn-secondary">Close</button>
         </div>
       </div>
     )
   }
 
-  const isConfirmed = doc.status === 'confirmed'
-  const isPdf = doc.mime_type === 'application/pdf'
+  const canReview = doc.status === 'needs_review' || doc.status === 'failed'
+  const busy = confirmMutation.isPending || retryMutation.isPending || rejectMutation.isPending
+  const confidence = extraction?.confidence_score == null
+    ? 'Unknown'
+    : Number.isFinite(Number(extraction.confidence_score))
+      ? new Intl.NumberFormat(undefined, { style: 'percent' }).format(Number(extraction.confidence_score))
+      : 'Unknown'
+  const saveError = confirmMutation.error ?? retryMutation.error ?? rejectMutation.error
+  const signedPreview = Boolean(doc.preview_url?.startsWith('https://'))
+  const chooseProject = (value: string, onChange: (value: string) => void) => (
+    <select value={value} onChange={(event) => onChange(event.target.value)} className="input" required>
+      <option value="">Choose a project</option>
+      {projects.filter((project) => !currency || project.currency === currency.trim().toUpperCase()).map((project) =>
+        <option key={project.id} value={project.id}>{project.name}</option>
+      )}
+    </select>
+  )
+  const amountInput = (value: string, onChange: (value: string) => void, label: string, required = true) => (
+    <label className="label">{label}
+      <input className="input" inputMode="decimal" value={value} onChange={(event) => onChange(event.target.value)}
+        pattern="[0-9]+([.][0-9]{1,2})?" placeholder="0.00" required={required} />
+    </label>
+  )
 
   return (
-    <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-6xl h-[92vh] flex flex-col overflow-hidden">
-        {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between shrink-0 bg-slate-50">
+    <div className="fixed inset-0 bg-black/60 z-50 grid place-items-center p-2 sm:p-4">
+      <section className="bg-white rounded-2xl shadow-2xl w-full max-w-6xl h-[92vh] flex flex-col overflow-hidden"
+        role="dialog" aria-modal="true" aria-label="OCR Review Studio">
+        <header className="p-4 sm:p-6 border-b flex justify-between items-start">
           <div>
-            <div className="flex items-center gap-2">
-              <h2 className="font-bold text-slate-900 text-lg">OCR Review Studio</h2>
-              <span className={STATUS_CONFIG[doc.status]?.cls ?? 'badge-slate'}>
-                {STATUS_CONFIG[doc.status]?.label ?? doc.status}
-              </span>
-            </div>
-            <p className="text-xs text-slate-500 mt-0.5">
-              {doc.original_filename} • {formatFileSize(doc.file_size_bytes)}
-            </p>
+            <h2 className="font-bold text-slate-900">OCR Review Studio</h2>
+            <p className="text-xs text-slate-600 break-all">{doc.original_filename} · {formatFileSize(doc.file_size_bytes)}</p>
+            <span className={STATUS_CONFIG[doc.status]?.cls ?? 'badge-slate'}>
+              {STATUS_CONFIG[doc.status]?.label ?? doc.status}
+            </span>
           </div>
-          <button onClick={onClose} className="btn-ghost !p-1.5 text-slate-400 hover:text-slate-600">
-            <X className="h-5 w-5" />
-          </button>
-        </div>
+          <button onClick={onClose} className="btn-ghost" aria-label="Close review"><X className="h-5 w-5" /></button>
+        </header>
 
-        {/* Split Screen Content */}
-        <div className="flex-1 flex overflow-hidden">
-          {/* Left: Document Preview */}
-          <div className="w-1/2 border-r border-slate-200 bg-slate-100 flex flex-col overflow-hidden">
-            <div className="p-3 bg-white border-b border-slate-200 flex items-center justify-between text-xs text-slate-500">
-              <span className="font-medium">Original Document</span>
-              {doc.preview_url && (
-                <a
-                  href={doc.preview_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-brand-600 hover:text-brand-700"
-                >
-                  Open in New Tab <ExternalLink className="h-3 w-3" />
+        <div className="flex-1 grid md:grid-cols-2 overflow-y-auto md:overflow-hidden">
+          <section className="bg-slate-50 p-4 border-b md:border-r space-y-3 md:overflow-y-auto">
+            <h3 className="font-semibold">Original document</h3>
+            {previewSrc ? (
+              <>
+                <a href={previewSrc} target="_blank" rel="noopener noreferrer"
+                  className="text-sm text-brand-700 inline-flex gap-1 items-center">
+                  Open in new tab <ExternalLink className="h-3 w-3" />
                 </a>
+                {doc.mime_type === 'application/pdf'
+                  ? <iframe src={previewSrc + '#toolbar=0'} className="w-full min-h-56 md:h-[55vh] rounded border"
+                      title="PDF preview" referrerPolicy="no-referrer" />
+                  : <img src={previewSrc} onError={() => setPreviewError(true)} alt="Document preview"
+                      className="max-h-[55vh] max-w-full rounded border" />}
+              </>
+            ) : <p className="text-sm text-slate-600" role="status">
+              {doc.preview_url && !previewError ? 'Loading preview…' : 'Preview unavailable. You can still review manually.'}
+            </p>}
+            {(previewError || signedPreview) && <button type="button" className="btn-secondary"
+              onClick={() => { void refetch(); setPreviewAttempt((attempt) => attempt + 1) }}>Refresh preview</button>}
+            {extraction && <div className="space-y-2 rounded border p-3 text-xs">
+              <p className="font-medium">Extraction confidence (heuristic): {confidence}</p>
+              {extraction.warnings.map((warning, index) =>
+                <p className="text-amber-800" key={index}>{warning}</p>
               )}
-            </div>
+            </div>}
+          </section>
 
-            <div className="flex-1 overflow-auto p-4 flex items-center justify-center">
-              {doc.preview_url ? (
-                isPdf ? (
-                  <iframe
-                    src={`${doc.preview_url}#toolbar=0`}
-                    className="w-full h-full rounded border border-slate-300 bg-white shadow-sm"
-                    title="PDF Preview"
-                  />
-                ) : (
-                  <img
-                    src={doc.preview_url}
-                    alt="Document preview"
-                    className="max-w-full max-h-full object-contain rounded border border-slate-300 shadow-sm"
-                  />
-                )
-              ) : (
-                <div className="text-center text-slate-400 p-8">
-                  <FileText className="h-16 w-16 mx-auto mb-2 opacity-30" />
-                  <p className="text-sm">Preview unavailable (presigned URL expired)</p>
-                </div>
-              )}
-            </div>
-
-            {/* Extractor Warnings & Heuristics */}
-            {doc.latest_extraction && (
-              <div className="p-4 bg-slate-50 border-t border-slate-200 max-h-32 overflow-y-auto text-xs">
-                <div className="flex items-center justify-between mb-1">
-                  <span className="font-semibold text-slate-700">Extractor Engine:</span>
-                  <span className="text-slate-500 font-mono">
-                    v{doc.latest_extraction.parser_version} • Confidence: {doc.latest_extraction.confidence_score ?? '95%'}
-                  </span>
-                </div>
-                {doc.latest_extraction.warnings?.length > 0 ? (
-                  <div className="space-y-1 mt-1">
-                    {doc.latest_extraction.warnings.map((w, i) => (
-                      <div key={i} className="flex items-center gap-1.5 text-amber-600">
-                        <AlertTriangle className="h-3 w-3 shrink-0" />
-                        <span>{w}</span>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-green-700 flex items-center gap-1 mt-1">
-                    <CheckCircle2 className="h-3.5 w-3.5" /> High-confidence deterministic extraction
-                  </p>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Right: Human-in-the-Loop Confirmation Form */}
-          <div className="w-1/2 flex flex-col bg-white overflow-hidden">
-            <form onSubmit={handleConfirm} className="flex-1 flex flex-col justify-between p-6 overflow-y-auto">
-              <div className="space-y-5">
-                <div>
-                  <label className="label">Target Financial Record Type</label>
-                  <p className="text-xs text-slate-500 mb-2">
-                    Are you billing a client (Money In), or recording a cost you incurred (Money Out)?
-                  </p>
-                  <div className="grid grid-cols-2 gap-3">
-                    <button
-                      type="button"
-                      onClick={() => setTargetType('invoice')}
-                      className={`p-3 rounded-xl border text-left transition-all ${
-                        targetType === 'invoice'
-                          ? 'border-brand-600 bg-brand-50/80 ring-2 ring-brand-500/20'
-                          : 'border-slate-200 hover:bg-slate-50'
-                      }`}
-                    >
-                      <p className={`text-sm font-bold ${targetType === 'invoice' ? 'text-brand-700' : 'text-slate-900'}`}>
-                        Client Invoice (Money In)
-                      </p>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        You billed your client (Receivable)
-                      </p>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setTargetType('expense')}
-                      className={`p-3 rounded-xl border text-left transition-all ${
-                        targetType === 'expense'
-                          ? 'border-brand-600 bg-brand-50/80 ring-2 ring-brand-500/20'
-                          : 'border-slate-200 hover:bg-slate-50'
-                      }`}
-                    >
-                      <p className={`text-sm font-bold ${targetType === 'expense' ? 'text-brand-700' : 'text-slate-900'}`}>
-                        Vendor Expense (Money Out)
-                      </p>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Supplier / tool you paid (Payable)
-                      </p>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Common fields */}
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <label className="label">Total Amount *</label>
-                    <input
-                      type="text"
-                      value={totalAmount}
-                      onChange={(e) => setTotalAmount(e.target.value)}
-                      className="input font-semibold"
-                      placeholder="0.00"
-                      required
-                    />
-                  </div>
-                  <div>
-                    <label className="label">Currency</label>
-                    <select
-                      value={currency}
-                      onChange={(e) => setCurrency(e.target.value)}
-                      className="input"
-                    >
-                      {['INR', 'USD', 'EUR', 'GBP'].map((c) => (
-                        <option key={c} value={c}>{c}</option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                {/* Invoice target fields */}
-                {targetType === 'invoice' && (
-                  <div className="space-y-4 p-4 rounded-xl bg-slate-50 border border-slate-200">
-                    <div>
-                      <label className="label">Project Association *</label>
-                      <select
-                        value={projectId}
-                        onChange={(e) => setProjectId(e.target.value)}
-                        className="input"
-                        required
-                      >
-                        <option value="">Select client project…</option>
-                        {projects.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name} ({p.client_name ?? 'Client'})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-4">
-                      <div>
-                        <label className="label">Invoice Number *</label>
-                        <input
-                          type="text"
-                          value={invoiceNumber}
-                          onChange={(e) => setInvoiceNumber(e.target.value)}
-                          className="input"
-                          required
-                        />
-                      </div>
-                      <div>
-                        <label className="label">Issue Date *</label>
-                        <input
-                          type="date"
-                          value={issueDate}
-                          onChange={(e) => setIssueDate(e.target.value)}
-                          className="input"
-                          required
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="label">Due Date</label>
-                      <input
-                        type="date"
-                        value={dueDate}
-                        onChange={(e) => setDueDate(e.target.value)}
-                        className="input"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {/* Expense target fields */}
-                {targetType === 'expense' && (
-                  <div className="space-y-4 p-4 rounded-xl bg-slate-50 border border-slate-200">
-                    <div className="grid grid-cols-2 gap-4">
-                      <div>
-                        <label className="label">Vendor Name *</label>
-                        <input
-                          type="text"
-                          value={vendorName}
-                          onChange={(e) => setVendorName(e.target.value)}
-                          className="input"
-                          placeholder="AWS, Google, GitHub"
-                          required
-                        />
-                      </div>
-                      <div>
-                        <label className="label">Category</label>
-                        <select
-                          value={category}
-                          onChange={(e) => setCategory(e.target.value as ExpenseCategory)}
-                          className="input"
-                        >
-                          <option value="software_license">Software License</option>
-                          <option value="hosting_cloud">Cloud / Hosting</option>
-                          <option value="subcontractor">Subcontractor</option>
-                          <option value="equipment">Equipment</option>
-                          <option value="office_supplies">Office Supplies</option>
-                          <option value="marketing">Marketing</option>
-                          <option value="other">Other</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="label">Incurred Date *</label>
-                      <input
-                        type="date"
-                        value={issueDate}
-                        onChange={(e) => setIssueDate(e.target.value)}
-                        className="input"
-                        required
-                      />
-                    </div>
-                  </div>
-                )}
-
-                <div>
-                  <label className="label">Notes / Description</label>
-                  <textarea
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    className="input"
-                    rows={2}
-                    placeholder="Optional details or reviewer notes…"
-                  />
-                </div>
-
-                {confirmMutation.error && (
-                  <div className="bg-red-50 border border-red-200 rounded-lg p-3">
-                    <p className="text-sm text-red-700">
-                      {axios.isAxiosError(confirmMutation.error)
-                        ? confirmMutation.error.response?.data?.detail ??
-                          confirmMutation.error.response?.data?.error?.message ??
-                          confirmMutation.error.message
-                        : (confirmMutation.error as Error).message}
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              {/* Action Buttons */}
-              <div className="pt-6 border-t border-slate-100 flex items-center justify-between gap-3 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => rejectMutation.mutate()}
-                  disabled={rejectMutation.isPending || isConfirmed}
-                  className="btn-danger !bg-red-50 !text-red-700 hover:!bg-red-100 border border-red-200"
-                >
-                  {rejectMutation.isPending ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Trash2 className="h-4 w-4" />
-                  )}
-                  Reject Document
+          {isConfirmed ? (
+            <section className="p-4 sm:p-6 space-y-3" role="status">
+              <h3 className="font-semibold">Document confirmed</h3>
+              {linked.isLoading && <p>Loading the linked record…</p>}
+              {linked.isError && <p>Could not load the linked record. <button className="btn-secondary"
+                onClick={() => void linked.refetch()}>Retry</button></p>}
+              {!linkedId && <p>This older document has no linked record available.</p>}
+              {linked.data && <>
+                <p>{linked.data.type === 'invoice' ? 'Invoice ' + linked.data.data.invoice_number : linked.data.data.vendor_name}</p>
+                <p>{linked.data.data.currency} {linked.data.data.total_amount}</p>
+                <Link className="text-brand-700 underline" to={linked.data.type === 'invoice' ? '/invoices' : '/expenses'} onClick={onClose}>
+                  Open {linked.data.type === 'invoice' ? 'invoices' : 'expenses'}
+                </Link>
+              </>}
+            </section>
+          ) : canReview ? (
+            <form onSubmit={handleConfirm} className="p-4 sm:p-6 space-y-4 md:overflow-y-auto">
+              {doc.status === 'failed' && <div className="rounded border border-amber-200 bg-amber-50 p-3">
+                <p className="text-sm">OCR could not read this file. Retry or fill in the details yourself.</p>
+                <button type="button" disabled={busy} className="btn-secondary mt-2" onClick={() => retryMutation.mutate()}>
+                  {retryMutation.isPending ? 'Retrying…' : 'Retry OCR'}
                 </button>
-
-                <div className="flex gap-2">
-                  <button type="button" onClick={onClose} className="btn-secondary">
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={confirmMutation.isPending || isConfirmed}
-                    className="btn-primary"
-                  >
-                    {confirmMutation.isPending ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <CheckCircle2 className="h-4 w-4" />
-                    )}
-                    {isConfirmed ? 'Already Confirmed' : 'Confirm & Create Record'}
-                  </button>
+              </div>}
+              <fieldset className="space-y-4" disabled={busy}>
+                <label className="label">Record type
+                  <select value={targetType} className="input" onChange={(event) => {
+                    setTargetType(event.target.value as DocumentTargetType)
+                    setReviewed(false)
+                  }}>
+                    <option value="expense">Vendor expense (cost incurred, not a payment)</option>
+                    <option value="invoice">Invoice issued to a client (not cash received)</option>
+                  </select>
+                </label>
+                <div className="grid sm:grid-cols-2 gap-3">
+                  {amountInput(totalAmount, setTotalAmount, 'Reviewed total')}
+                  <label className="label">Currency code
+                    <input className="input uppercase" value={currency} maxLength={3} pattern="[A-Za-z]{3}"
+                      placeholder="e.g. INR" required onChange={(event) => {
+                        setCurrency(event.target.value)
+                        setProjectId('')
+                        setAllocations([])
+                      }} />
+                  </label>
+                  <label className="label">{targetType === 'invoice' ? 'Issue date' : 'Incurred date'}
+                    <input type="date" value={issueDate} required className="input"
+                      onChange={(event) => setIssueDate(event.target.value)} />
+                  </label>
+                  {targetType === 'invoice' && <label className="label">Due date
+                    <input type="date" value={dueDate} min={issueDate || undefined} required className="input"
+                      onChange={(event) => setDueDate(event.target.value)} />
+                  </label>}
                 </div>
+
+                {targetType === 'invoice' ? <>
+                  <label className="label">Project{chooseProject(projectId, setProjectId)}</label>
+                  <label className="label">Invoice number
+                    <input className="input" value={invoiceNumber} required maxLength={100}
+                      onChange={(event) => setInvoiceNumber(event.target.value)} />
+                  </label>
+                  <label className="label">Invoice review mode
+                    <select className="input" value={invoiceMode}
+                      onChange={(event) => setInvoiceMode(event.target.value as 'total' | 'items')}>
+                      <option value="total">Use reviewed total (no separate tax breakout)</option>
+                      <option value="items">Review and itemize lines and taxes</option>
+                    </select>
+                  </label>
+                  {invoiceMode === 'items' && <>
+                    <p className="text-sm text-slate-600">The server checks that the lines including tax equal the reviewed total.</p>
+                    {items.map((item, index) => {
+                      const setItem = (key: keyof typeof item, value: string) =>
+                        setItems(items.map((row, at) => at === index ? { ...row, [key]: value } : row))
+                      return <fieldset key={index} className="grid sm:grid-cols-2 gap-2 rounded border p-3">
+                        <legend>Line {index + 1}</legend>
+                        <label className="label">Description
+                          <input className="input" value={item.description} required
+                            onChange={(event) => setItem('description', event.target.value)} />
+                        </label>
+                        {amountInput(item.quantity, (value) => setItem('quantity', value), 'Quantity')}
+                        {amountInput(item.unit_price, (value) => setItem('unit_price', value), 'Unit price')}
+                        {amountInput(item.tax_rate, (value) => setItem('tax_rate', value), 'Tax % (enter 0 if none)')}
+                        {items.length > 1 && <button type="button" className="btn-secondary"
+                          onClick={() => setItems(items.filter((_, at) => at !== index))}>Remove line</button>}
+                      </fieldset>
+                    })}
+                    <button type="button" className="btn-secondary" onClick={() =>
+                      setItems([...items, { description: '', quantity: '1', unit_price: '', tax_rate: '' }])}>Add line</button>
+                  </>}
+                </> : <>
+                  <label className="label">Vendor
+                    <input className="input" value={vendorName} required maxLength={150}
+                      onChange={(event) => setVendorName(event.target.value)} />
+                  </label>
+                  <label className="label">Category
+                    <select className="input" value={category}
+                      onChange={(event) => setCategory(event.target.value as ExpenseCategory)}>
+                      <option value="other">Other</option>
+                      <option value="software_license">Software license</option>
+                      <option value="hosting_cloud">Cloud / hosting</option>
+                      <option value="subcontractor">Subcontractor</option>
+                      <option value="equipment">Equipment</option>
+                      <option value="office_supplies">Office supplies</option>
+                      <option value="marketing">Marketing</option>
+                      <option value="travel">Travel</option>
+                      <option value="professional_services">Professional services</option>
+                    </select>
+                  </label>
+                  <p className="text-sm text-slate-600">Project splits are optional. No payment will be recorded here.</p>
+                  {allocations.map((split, index) => {
+                    const change = (key: keyof typeof split, value: string) =>
+                      setAllocations(allocations.map((row, at) => at === index ? { ...row, [key]: value } : row))
+                    return <div key={index} className="grid sm:grid-cols-2 gap-2 rounded border p-3">
+                      <label className="label">Project {index + 1}
+                        {chooseProject(split.project_id, (value) => change('project_id', value))}
+                      </label>
+                      {amountInput(split.allocated_amount, (value) => change('allocated_amount', value), 'Allocated amount')}
+                      <button type="button" className="btn-secondary" onClick={() =>
+                        setAllocations(allocations.filter((_, at) => at !== index))}>Remove split</button>
+                    </div>
+                  })}
+                  <button type="button" className="btn-secondary" onClick={() =>
+                    setAllocations([...allocations, { project_id: '', allocated_amount: '' }])}>Add project split</button>
+                </>}
+
+                <label className="label">Notes
+                  <textarea rows={2} value={notes} className="input" onChange={(event) => setNotes(event.target.value)} />
+                </label>
+                <label className="flex gap-2 text-sm items-start">
+                  <input type="checkbox" required checked={reviewed} onChange={(event) => setReviewed(event.target.checked)} />
+                  I verified the dates, amount and currency against the document.
+                </label>
+              </fieldset>
+              {saveError && <p role="alert" className="rounded bg-red-50 p-3 text-sm text-red-700">{errorText(saveError, 'Could not save this document.')}</p>}
+              <div className="flex flex-wrap justify-between gap-3">
+                <button type="button" disabled={busy} onClick={() => rejectMutation.mutate()} className="btn-secondary">Reject document</button>
+                <button type="submit" disabled={busy || !reviewed} className="btn-primary">
+                  {confirmMutation.isPending ? 'Confirming…' : 'Confirm and create record'}
+                </button>
               </div>
             </form>
-          </div>
+          ) : <p className="p-4">This document is {STATUS_CONFIG[doc.status]?.label?.toLowerCase() ?? doc.status}.</p>}
         </div>
-      </div>
+      </section>
     </div>
   )
 }
@@ -473,7 +398,7 @@ export default function DocumentsPage() {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const qc = useQueryClient()
 
-  const { data: documents = [], isLoading } = useQuery({
+  const { data: documents = [], isLoading, error: documentsError, refetch } = useQuery({
     queryKey: ['documents'],
     queryFn: () => documentsApi.list(),
   })
@@ -487,10 +412,9 @@ export default function DocumentsPage() {
       qc.invalidateQueries({ queryKey: ['documents'] })
       setSelectedDocId(newDoc.id)
     },
-    onError: (err: any) => {
+    onError: (error) => {
       setUploadProgress(null)
-      const msg = err.response?.data?.detail ?? err.message ?? 'Upload failed'
-      setUploadError(msg)
+      setUploadError(errorText(error, 'Upload failed. Please try again.'))
     },
   })
 
@@ -570,7 +494,12 @@ export default function DocumentsPage() {
       </div>
 
       {/* Document Queue Table */}
-      {isLoading ? (
+      {documentsError ? (
+        <div className="card p-6">
+          <p role="alert">{errorText(documentsError, 'Could not load documents.')}</p>
+          <button className="btn-secondary mt-2" onClick={() => void refetch()}>Retry</button>
+        </div>
+      ) : isLoading ? (
         <div className="flex justify-center py-16">
           <Loader2 className="h-8 w-8 animate-spin text-brand-600" />
         </div>

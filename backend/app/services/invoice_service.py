@@ -21,6 +21,7 @@ from app.schemas.invoice import (
     InvoiceUpdate,
 )
 from app.services.project_service import ProjectService
+from app.services.ledger import MAX_MONEY, active_invoice_allocations, lock_workspace, require_workspace_currency
 
 
 class InvoiceService:
@@ -58,17 +59,20 @@ class InvoiceService:
             return "ISSUED", amount_paid, amount_due
 
     @staticmethod
-    def create_invoice(db: Session, user_id: UUID, data: InvoiceCreate) -> Invoice:
+    def create_invoice(db: Session, user_id: UUID, data: InvoiceCreate, *, commit: bool = True) -> Invoice:
         """Create invoice with line items, enforcing ownership and Decimal precision."""
-        # Verify project belongs to user
+        lock_workspace(db, user_id)
         project = ProjectService.get_project_or_404(db, user_id, data.project_id)
+        currency = require_workspace_currency(db, user_id, data.currency)
+        if project.currency != currency:
+            raise HTTPException(422, detail="Invoice and project currency must match.")
 
         # Check unique invoice number per user
         existing = db.execute(
             select(Invoice).where(
                 and_(
                     Invoice.user_id == user_id,
-                    Invoice.invoice_number.ilike(data.invoice_number),
+                    func.lower(Invoice.invoice_number) == data.invoice_number.lower(),
                 )
             )
         ).scalar_one_or_none()
@@ -101,6 +105,8 @@ class InvoiceService:
             calculated_items.append(inv_item)
 
         total_amount = subtotal + tax_total
+        if not Decimal('0.00') < total_amount <= MAX_MONEY:
+            raise HTTPException(422, detail="Invoice total must be positive and fit the supported amount range.")
 
         invoice = Invoice(
             user_id=user_id,
@@ -113,14 +119,17 @@ class InvoiceService:
             tax_amount=tax_total,
             total_amount=total_amount,
             status=InvoiceStatus.ISSUED,
-            currency=data.currency,
+            currency=currency,
             notes=data.notes,
             items=calculated_items,
         )
 
         db.add(invoice)
-        db.commit()
-        db.refresh(invoice)
+        if commit:
+            db.commit()
+            db.refresh(invoice)
+        else:
+            db.flush()
         return invoice
 
     @staticmethod
@@ -128,6 +137,7 @@ class InvoiceService:
         """Fetch invoice enforcing user ownership."""
         invoice = db.execute(
             select(Invoice).where(and_(Invoice.id == invoice_id, Invoice.user_id == user_id))
+            .execution_options(populate_existing=True)
         ).scalar_one_or_none()
         if not invoice:
             raise HTTPException(
@@ -146,8 +156,11 @@ class InvoiceService:
         derived_status_filter: Optional[str] = None,
     ) -> List[InvoiceOut]:
         """List invoices with joined names and dynamic payment statuses."""
+        alloc = active_invoice_allocations(user_id)
         stmt = (
-            select(Invoice, Project.name.label("project_name"), Client.name.label("client_name"))
+            select(Invoice, Project.name.label("project_name"), Client.name.label("client_name"),
+                   func.coalesce(alloc.c.amount, Decimal("0.00")))
+            .outerjoin(alloc, alloc.c.invoice_id == Invoice.id)
             .join(Project, Invoice.project_id == Project.id)
             .join(Client, Invoice.client_id == Client.id)
             .where(Invoice.user_id == user_id)
@@ -163,20 +176,7 @@ class InvoiceService:
         rows = db.execute(stmt).all()
         results: List[InvoiceOut] = []
 
-        for inv, proj_name, client_name in rows:
-            # Query non-reversed payment allocations for this invoice
-            allocated_sum = db.execute(
-                select(func.coalesce(func.sum(PaymentAllocation.allocated_amount), Decimal("0.00")))
-                .select_from(PaymentAllocation)
-                .join(Payment, PaymentAllocation.payment_id == Payment.id)
-                .where(
-                    and_(
-                        PaymentAllocation.invoice_id == inv.id,
-                        Payment.is_reversed.is_(False),
-                    )
-                )
-            ).scalar_one()
-
+        for inv, proj_name, client_name, allocated_sum in rows:
             derived_status, amount_paid, amount_due = InvoiceService.calculate_derived_status(
                 inv, allocated_sum
             )
@@ -230,6 +230,8 @@ class InvoiceService:
             .where(
                 and_(
                     PaymentAllocation.invoice_id == invoice.id,
+                    Payment.user_id == user_id,
+                    Payment.currency == invoice.currency,
                     Payment.is_reversed.is_(False),
                 )
             )
@@ -291,6 +293,7 @@ class InvoiceService:
     @staticmethod
     def update_invoice(db: Session, user_id: UUID, invoice_id: UUID, data: InvoiceUpdate) -> Invoice:
         """Update invoice metadata or status."""
+        lock_workspace(db, user_id)
         invoice = InvoiceService.get_invoice_or_404(db, user_id, invoice_id)
 
         if data.due_date is not None:
@@ -301,7 +304,11 @@ class InvoiceService:
                 )
             invoice.due_date = data.due_date
 
-        if data.status is not None:
+        if data.status is not None and invoice.status != data.status:
+            if data.status in (InvoiceStatus.CANCELLED, InvoiceStatus.WRITTEN_OFF, InvoiceStatus.DRAFT):
+                alloc = active_invoice_allocations(user_id)
+                if db.scalar(select(alloc.c.amount).where(alloc.c.invoice_id == invoice.id)):
+                    raise HTTPException(409, detail="This invoice has a recorded receipt. Reconcile the receipt before closing it.")
             invoice.status = data.status
 
         if data.notes is not None:

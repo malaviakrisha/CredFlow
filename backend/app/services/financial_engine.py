@@ -4,6 +4,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import List, Optional
 from uuid import UUID
 from sqlalchemy import and_, func, select
+from app.services.ledger import LedgerTotals, workspace_ledger
 from sqlalchemy.orm import Session
 
 from app.models.client import Client
@@ -89,181 +90,44 @@ class FinancialEngine:
 
     @staticmethod
     def aggregate_dashboard_overview(db: Session, user_id: UUID) -> DashboardOverview:
-        """Aggregate comprehensive financial dashboard metrics across all user entities."""
-        # 1. Fetch user default currency
-        user = db.execute(select(User).where(User.id == user_id)).scalar_one()
-        currency = user.default_currency or "INR"
-
-        # 2. Total Cash Received (active, non-reversed payments)
-        total_cash_received = db.execute(
-            select(func.coalesce(func.sum(Payment.amount), Decimal("0.00")))
-            .where(
-                and_(
-                    Payment.user_id == user_id,
-                    Payment.is_reversed.is_(False),
-                )
-            )
-        ).scalar_one()
-
-        # 3. Total Costs Paid (payments on non-cancelled expenses)
-        total_costs_paid = db.execute(
-            select(func.coalesce(func.sum(ExpensePayment.amount), Decimal("0.00")))
-            .select_from(ExpensePayment)
-            .join(Expense, ExpensePayment.expense_id == Expense.id)
-            .where(
-                and_(
-                    Expense.user_id == user_id,
-                    Expense.status != ExpenseStatus.CANCELLED,
-                )
-            )
-        ).scalar_one()
-
-        # 4. Net Cash Flow
-        net_cash_flow = FinancialEngine.calculate_net_cash_flow(
-            total_cash_received, total_costs_paid
-        )
-
-        # 5. Total Invoiced (non-cancelled invoices)
-        total_invoiced = db.execute(
-            select(func.coalesce(func.sum(Invoice.total_amount), Decimal("0.00")))
-            .where(
-                and_(
-                    Invoice.user_id == user_id,
-                    Invoice.status != InvoiceStatus.CANCELLED,
-                )
-            )
-        ).scalar_one()
-
-        # 6. Total Allocations on non-cancelled invoices from non-reversed payments
-        total_received_on_active_invoices = db.execute(
-            select(func.coalesce(func.sum(PaymentAllocation.allocated_amount), Decimal("0.00")))
-            .select_from(PaymentAllocation)
-            .join(Invoice, PaymentAllocation.invoice_id == Invoice.id)
-            .join(Payment, PaymentAllocation.payment_id == Payment.id)
-            .where(
-                and_(
-                    Invoice.user_id == user_id,
-                    Invoice.status != InvoiceStatus.CANCELLED,
-                    Payment.is_reversed.is_(False),
-                )
-            )
-        ).scalar_one()
-
-        # 7. Outstanding Receivables
-        outstanding_receivables = FinancialEngine.calculate_outstanding_receivables(
-            total_invoiced, total_received_on_active_invoices
-        )
-
-        # 8. Total Costs Incurred (non-cancelled expenses)
-        total_costs_incurred = db.execute(
-            select(func.coalesce(func.sum(Expense.total_amount), Decimal("0.00")))
-            .where(
-                and_(
-                    Expense.user_id == user_id,
-                    Expense.status != ExpenseStatus.CANCELLED,
-                )
-            )
-        ).scalar_one()
-
-        # 9. Active Projects Count & Total Clients Count
-        active_projects_count = db.execute(
-            select(func.count(Project.id))
-            .where(
-                and_(
-                    Project.user_id == user_id,
-                    Project.status == ProjectStatus.ACTIVE,
-                )
-            )
-        ).scalar_one()
-
-        total_clients_count = db.execute(
-            select(func.count(Client.id))
-            .where(
-                and_(
-                    Client.user_id == user_id,
-                    Client.is_archived.is_(False),
-                )
-            )
-        ).scalar_one()
-
-        # 10. Projects Profitability Breakdown
+        """Reconcile KPIs with the same grouped invoice and expense ledger as details."""
+        snap = workspace_ledger(db, user_id)
+        totals = snap.totals
         projects = db.execute(
-            select(Project)
-            .where(Project.user_id == user_id)
+            select(Project, Client.name).join(Client, Project.client_id == Client.id)
+            .where(Project.user_id == user_id, Project.status == ProjectStatus.ACTIVE,
+                   Project.currency == snap.currency)
             .order_by(Project.created_at.desc())
-        ).scalars().all()
-
-        breakdowns: List[ProjectProfitabilityBreakdown] = []
-        for p in projects:
-            p_detail = ProjectService.get_project_detail(db, user_id, p.id)
-            breakdowns.append(
-                ProjectProfitabilityBreakdown(
-                    project_id=p_detail.id,
-                    project_name=p_detail.name,
-                    client_id=p_detail.client_id,
-                    client_name=p_detail.client_name or "",
-                    contract_value=p_detail.contract_value,
-                    total_invoiced=p_detail.total_invoiced,
-                    total_received=p_detail.total_received,
-                    costs_incurred=p_detail.costs_incurred,
-                    costs_paid=p_detail.costs_paid,
-                    outstanding_invoices=p_detail.outstanding_invoices,
-                    net_cash_flow=p_detail.net_cash_flow,
-                    estimated_total_profit=p_detail.estimated_total_profit,
-                    estimated_profit_margin_percent=p_detail.estimated_profit_margin_percent,
-                    status=p.status.value,
-                )
-            )
-
+        ).all()
+        breakdowns = []
+        for project, name in projects:
+            detail = ProjectService.project_detail(project, name, snap.projects.get(project.id, LedgerTotals()))
+            breakdowns.append(ProjectProfitabilityBreakdown.model_validate({
+                **detail.model_dump(), "project_id": project.id, "project_name": project.name,
+            }))
         return DashboardOverview(
-            total_cash_received=f"{total_cash_received:.2f}",
-            total_costs_paid=f"{total_costs_paid:.2f}",
-            net_cash_flow=f"{net_cash_flow:.2f}",
-            total_invoiced=f"{total_invoiced:.2f}",
-            outstanding_receivables=f"{outstanding_receivables:.2f}",
-            total_costs_incurred=f"{total_costs_incurred:.2f}",
-            active_projects_count=active_projects_count,
-            total_clients_count=total_clients_count,
-            currency=currency,
+            total_cash_received=f"{snap.cash_received:.2f}",
+            total_costs_paid=f"{totals.costs_paid:.2f}",
+            net_cash_flow=f"{FinancialEngine.calculate_net_cash_flow(snap.cash_received, totals.costs_paid):.2f}",
+            total_invoiced=f"{totals.total_invoiced:.2f}",
+            outstanding_receivables=f"{totals.outstanding:.2f}",
+            disputed_receivables=f"{totals.disputed:.2f}",
+            total_costs_incurred=f"{totals.costs_incurred:.2f}",
+            active_projects_count=len(projects),
+            total_clients_count=db.scalar(select(func.count(Client.id)).where(
+                Client.user_id == user_id, Client.is_archived.is_(False))),
+            currency=snap.currency,
+            foreign_currency_records=snap.foreign_currency_records,
             projects=breakdowns,
         )
 
     @staticmethod
     def aggregate_cash_flow_summary(db: Session, user_id: UUID) -> CashFlowSummary:
-        """Aggregate high-level cash received, costs paid, and net cash flow."""
-        user = db.execute(select(User).where(User.id == user_id)).scalar_one()
-        currency = user.default_currency or "INR"
-
-        total_cash_received = db.execute(
-            select(func.coalesce(func.sum(Payment.amount), Decimal("0.00")))
-            .where(
-                and_(
-                    Payment.user_id == user_id,
-                    Payment.is_reversed.is_(False),
-                )
-            )
-        ).scalar_one()
-
-        total_costs_paid = db.execute(
-            select(func.coalesce(func.sum(ExpensePayment.amount), Decimal("0.00")))
-            .select_from(ExpensePayment)
-            .join(Expense, ExpensePayment.expense_id == Expense.id)
-            .where(
-                and_(
-                    Expense.user_id == user_id,
-                    Expense.status != ExpenseStatus.CANCELLED,
-                )
-            )
-        ).scalar_one()
-
-        net_cash_flow = FinancialEngine.calculate_net_cash_flow(
-            total_cash_received, total_costs_paid
-        )
-
+        """Get all-time ledger totals; the monthly API has explicit calendar scope."""
+        snap = workspace_ledger(db, user_id)
         return CashFlowSummary(
-            total_cash_received=f"{total_cash_received:.2f}",
-            total_costs_paid=f"{total_costs_paid:.2f}",
-            net_cash_flow=f"{net_cash_flow:.2f}",
-            currency=currency,
+            total_cash_received=f"{snap.cash_received:.2f}",
+            total_costs_paid=f"{snap.totals.costs_paid:.2f}",
+            net_cash_flow=f"{FinancialEngine.calculate_net_cash_flow(snap.cash_received, snap.totals.costs_paid):.2f}",
+            currency=snap.currency,
         )
-

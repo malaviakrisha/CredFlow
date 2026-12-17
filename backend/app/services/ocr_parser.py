@@ -2,7 +2,7 @@
 
 import io
 import re
-from datetime import date, datetime
+from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -30,57 +30,89 @@ except Exception:
 class OCRParser:
     """Extracts candidate structured metadata from invoices and receipts deterministically."""
 
-    PARSER_VERSION = "credflow-ocr-v1.0"
+    PARSER_VERSION = "credflow-ocr-v1.1"
+    MAX_PDF_PAGES = 3
+    MAX_IMAGE_PIXELS = 16_000_000
+    MAX_TEXT_CHARS = 50_000
+    OCR_TIMEOUT_SECONDS = 5
+
+    @classmethod
+    def _ocr_image(cls, image, warnings: List[str]) -> str:
+        if pytesseract is None or Image is None:
+            warnings.append("Tesseract is not installed. Enter values manually or install it and retry.")
+            return ""
+        if image.width * image.height > cls.MAX_IMAGE_PIXELS:
+            warnings.append("This image is too large for OCR. Resize it or enter values manually.")
+            return ""
+        try:
+            return pytesseract.image_to_string(image, timeout=cls.OCR_TIMEOUT_SECONDS)
+        except Exception:
+            warnings.append("OCR was unavailable or timed out. Enter values manually or retry.")
+            return ""
 
     @classmethod
     def extract_text(cls, content: bytes, mime_type: str) -> Tuple[str, List[str]]:
-        """Extract raw text from PDF or image document with graceful fallbacks."""
+        """Try native PDF text, then use bounded local OCR for blank/scanned pages."""
         warnings: List[str] = []
-        raw_text = ""
-
+        pages: List[str] = []
         if mime_type == "application/pdf":
-            # 1. Try PyPDF native text extraction
+            truncated = False
             if pypdf is not None:
                 try:
                     reader = pypdf.PdfReader(io.BytesIO(content))
-                    pages_text = []
-                    for i, page in enumerate(reader.pages):
-                        page_text = page.extract_text() or ""
-                        pages_text.append(page_text)
-                    raw_text = "\n".join(pages_text).strip()
-                except Exception as e:
-                    warnings.append(f"PyPDF extraction error: {str(e)}")
-
-            # 2. Try fitz fallback if pypdf was empty or failed
-            if not raw_text and fitz is not None:
+                    truncated = len(reader.pages) > cls.MAX_PDF_PAGES
+                    pages = [
+                        (reader.pages[index].extract_text() or "")[:cls.MAX_TEXT_CHARS]
+                        for index in range(min(len(reader.pages), cls.MAX_PDF_PAGES))
+                    ]
+                except Exception:
+                    warnings.append("The primary PDF text reader could not read this file.")
+            if (not pages or any(not page.strip() for page in pages)) and fitz is not None:
                 try:
-                    doc = fitz.open(stream=content, filetype="pdf")
-                    pages_text = [page.get_text() for page in doc]
-                    raw_text = "\n".join(pages_text).strip()
-                except Exception as e:
-                    warnings.append(f"PyMuPDF extraction error: {str(e)}")
-
-            # 3. If PDF has no text layer (scanned PDF)
-            if not raw_text:
-                warnings.append("Document appears to be a scanned PDF with no native text layer.")
-
+                    with fitz.open(stream=content, filetype="pdf") as doc:
+                        truncated = truncated or len(doc) > cls.MAX_PDF_PAGES
+                        for index in range(min(len(doc), cls.MAX_PDF_PAGES)):
+                            existing = pages[index] if index < len(pages) else ""
+                            if existing.strip():
+                                continue
+                            page = doc[index]
+                            text = page.get_text()[:cls.MAX_TEXT_CHARS]
+                            if not text.strip() and Image is not None and pytesseract is not None:
+                                ratio = min(2.0, 1600 / max(page.rect.width, page.rect.height, 1))
+                                pix = page.get_pixmap(matrix=fitz.Matrix(ratio, ratio), alpha=False,
+                                                      colorspace=fitz.csRGB)
+                                with Image.frombytes("RGB", (pix.width, pix.height), pix.samples) as image:
+                                    text = cls._ocr_image(image, warnings)
+                            if index < len(pages):
+                                pages[index] = text[:cls.MAX_TEXT_CHARS]
+                            else:
+                                pages.append(text[:cls.MAX_TEXT_CHARS])
+                except Exception:
+                    warnings.append("The scanned PDF could not be rendered for OCR.")
+            if truncated:
+                warnings.append(f"Only the first {cls.MAX_PDF_PAGES} PDF pages are checked. Verify the remaining pages manually.")
+            if not any(page.strip() for page in pages):
+                warnings.append("No PDF text could be read. Use manual entry or retry with a clearer scan and local Tesseract.")
         elif mime_type.startswith("image/"):
-            # Try Tesseract OCR on images
-            if pytesseract is not None and Image is not None:
-                try:
-                    image = Image.open(io.BytesIO(content))
-                    raw_text = pytesseract.image_to_string(image)
-                except Exception as e:
-                    warnings.append(f"Tesseract OCR unavailable or failed: {str(e)}")
+            if Image is None:
+                warnings.append("Image OCR dependencies are unavailable. Enter values manually.")
             else:
-                warnings.append("Image uploaded but OCR engine (Tesseract) is not installed or configured.")
-
-        return raw_text, warnings
+                try:
+                    with Image.open(io.BytesIO(content)) as image:
+                        pages.append(cls._ocr_image(image, warnings)[:cls.MAX_TEXT_CHARS])
+                except Exception:
+                    warnings.append("The image could not be opened for OCR.")
+        return "\n".join(pages).strip()[:cls.MAX_TEXT_CHARS], list(dict.fromkeys(warnings))
 
     @classmethod
     def normalize_date(cls, date_str: str) -> Optional[str]:
         """Normalize extracted date string to ISO YYYY-MM-DD."""
         date_str = date_str.strip()
+        slash_date = re.fullmatch(r"(\d{1,2})/(\d{1,2})/\d{4}", date_str)
+        if slash_date:
+            first, second = map(int, slash_date.groups())
+            if 1 <= first <= 12 and 1 <= second <= 12 and first != second:
+                return None
         formats = [
             "%Y-%m-%d",
             "%d-%m-%Y",
@@ -119,6 +151,11 @@ class OCRParser:
         raw_text, warnings = cls.extract_text(content, mime_type)
 
         confidence_factors: List[float] = []
+        if not raw_text:
+            warnings.append("No values were extracted; enter and verify the fields manually.")
+        ambiguous_dates = re.findall(r"\b\d{1,2}/\d{1,2}/\d{4}\b", raw_text)
+        if any(cls.normalize_date(candidate) is None for candidate in ambiguous_dates):
+            warnings.append("A numeric date is ambiguous; confirm the correct date from the document.")
 
         # 1. Invoice Number Extraction
         invoice_number = None
@@ -147,7 +184,7 @@ class OCRParser:
 
         # Try labeled dates first (e.g. Date: December 5, 2026, Due: December 20, 2026)
         date_lbl_match = re.search(
-            r"(?i)\b(?:date|issue\s*date|invoice\s*date)[\s:.-]*([A-Za-z]+\s+\d{1,2},?\s+\d{4}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})",
+            r"(?im)^\s*(?:issue\s*date|invoice\s*date|date)[\s:.-]*([A-Za-z]+\s+\d{1,2},?\s+\d{4}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})",
             raw_text,
         )
         if date_lbl_match:
@@ -165,20 +202,6 @@ class OCRParser:
             if norm:
                 due_date = norm
                 confidence_factors.append(0.10)
-
-        if not issue_date:
-            date_matches = re.findall(
-                r"\b([A-Za-z]+\s+\d{1,2},?\s+\d{4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4})\b",
-                raw_text,
-            )
-            if date_matches:
-                normalized_dates = [cls.normalize_date(d) for d in date_matches if cls.normalize_date(d)]
-                if normalized_dates:
-                    issue_date = normalized_dates[0]
-                    confidence_factors.append(0.20)
-                    if len(normalized_dates) > 1 and not due_date:
-                        due_date = normalized_dates[1]
-                        confidence_factors.append(0.10)
 
         # 3. Total Amount Extraction
         total_amount: Optional[Decimal] = None
@@ -254,21 +277,34 @@ class OCRParser:
         if confidence_score > Decimal("1.00"):
             confidence_score = Decimal("1.00")
 
+        currencies = set(re.findall(r"\b(?:INR|USD|EUR|GBP|AUD|CAD|JPY|SGD|AED|NZD|CHF|CNY)\b", raw_text, re.I))
+        currencies = {code.upper() for code in currencies}
+        for symbol, code in (("₹", "INR"), ("€", "EUR"), ("£", "GBP")):
+            if symbol in raw_text:
+                currencies.add(code)
+        currency = next(iter(currencies)) if len(currencies) == 1 else None
+        if issue_date is None:
+            warnings.append("Issue/incurred date was not confirmed by OCR.")
+        if due_date is None:
+            warnings.append("Due date was not confirmed by OCR.")
+        if tax_amount is None:
+            warnings.append("No tax amount was confirmed; check the document before choosing an invoice mode.")
+        if currency is None:
+            warnings.append("Currency was missing or ambiguous; choose the correct code.")
         extracted_data = {
             "vendor_name": vendor_name,
             "invoice_number": invoice_number,
-            "issue_date": issue_date or date.today().isoformat(),
-            "due_date": due_date or issue_date or date.today().isoformat(),
+            "issue_date": issue_date,
+            "due_date": due_date,
             "total_amount": str(total_amount) if total_amount is not None else None,
             "subtotal": str(subtotal) if subtotal is not None else None,
-            "tax_amount": str(tax_amount) if tax_amount is not None else "0.00",
-            "currency": "INR",
+            "tax_amount": str(tax_amount) if tax_amount is not None else None,
+            "currency": currency,
             "raw_text_length": len(raw_text),
         }
-
         return {
             "extracted_data": extracted_data,
-            "warnings": warnings,
-            "confidence_score": confidence_score,
+            "warnings": list(dict.fromkeys(warnings)),
+            "confidence_score": confidence_score if raw_text else None,
             "parser_version": cls.PARSER_VERSION,
         }

@@ -30,6 +30,8 @@ database_url = settings.DIRECT_DATABASE_URL or settings.DATABASE_URL
 # Normalise postgres:// scheme to postgresql://
 if database_url.startswith("postgres://"):
     database_url = database_url.replace("postgres://", "postgresql://", 1)
+if database_url.startswith("postgresql://"):
+    database_url = database_url.replace("postgresql://", "postgresql+psycopg://", 1)
 
 config.set_main_option("sqlalchemy.url", database_url)
 

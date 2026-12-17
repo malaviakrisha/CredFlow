@@ -4,35 +4,43 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { Plus, FolderKanban, Loader2, ArrowLeft, TrendingUp, TrendingDown } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { Link, useParams } from 'react-router-dom'
 import { projectsApi } from '@/api/projects'
 import { clientsApi } from '@/api/clients'
-import type { Project, ProjectCreate, ProjectStatus } from '@/types'
+import type { Project, ProjectCreate, ProjectStatus, ProjectUpdate } from '@/types'
 import { formatCurrency, formatDate } from '@/utils/format'
 import { useAuth } from '@/hooks/useAuth'
+import { getApiErrorMessage } from '@/api/client'
 
 const STATUS_LABELS: Record<ProjectStatus, string> = {
+  draft: 'Draft',
   active: 'Active',
   completed: 'Completed',
   on_hold: 'On Hold',
   cancelled: 'Cancelled',
 }
 const STATUS_COLORS: Record<ProjectStatus, string> = {
+  draft: 'badge-slate',
   active: 'badge-blue',
   completed: 'badge-green',
   on_hold: 'badge-yellow',
   cancelled: 'badge-slate',
 }
 
+const moneyAmount = z.string().trim().regex(/^\d{1,12}(\.\d{1,2})?$/, 'Use a non-negative amount with at most two decimals')
+
 const projectSchema = z.object({
   client_id: z.string().min(1, 'Client is required'),
-  name: z.string().min(1, 'Project name is required'),
+  name: z.string().trim().min(1, 'Project name is required').max(200),
   description: z.string().optional(),
-  contract_value: z.string().regex(/^\d+(\.\d{1,2})?$/, 'Enter a valid amount'),
-  currency: z.string().default('INR'),
-  status: z.enum(['active', 'completed', 'on_hold', 'cancelled']).default('active'),
+  contract_value: moneyAmount,
+  estimated_remaining_costs: moneyAmount.or(z.literal('')),
+  status: z.enum(['draft', 'active', 'completed', 'on_hold', 'cancelled']).default('active'),
   start_date: z.string().optional(),
   end_date: z.string().optional(),
+}).refine((data) => !data.start_date || !data.end_date || data.end_date >= data.start_date, {
+  message: 'End date must be on or after the start date',
+  path: ['end_date'],
 })
 type ProjectForm = z.infer<typeof projectSchema>
 
@@ -41,9 +49,10 @@ function ProjectModal({ project, onClose }: { project?: Project; onClose: () => 
   const { user } = useAuth()
   const isEdit = !!project
 
-  const { data: clients = [] } = useQuery({
+  const { data: clients = [], isLoading: loadingClients, error: clientsError, refetch: retryClients } = useQuery({
     queryKey: ['clients', { showArchived: false }],
     queryFn: () => clientsApi.list(false),
+    enabled: !isEdit,
   })
 
   const { register, handleSubmit, formState: { errors } } = useForm<ProjectForm>({
@@ -53,32 +62,47 @@ function ProjectModal({ project, onClose }: { project?: Project; onClose: () => 
       name: project?.name ?? '',
       description: project?.description ?? '',
       contract_value: project?.contract_value ?? '',
-      currency: project?.currency ?? user?.default_currency ?? 'INR',
+      estimated_remaining_costs: project?.estimated_remaining_costs ?? '',
       status: (project?.status as ProjectStatus) ?? 'active',
       start_date: project?.start_date ?? '',
       end_date: project?.end_date ?? '',
     },
   })
 
+  const onSaved = () => {
+    for (const key of ['projects', 'clients', 'analytics', 'dashboard', 'insights']) {
+      void qc.invalidateQueries({ queryKey: [key] })
+    }
+    onClose()
+  }
   const createMutation = useMutation({
     mutationFn: (data: ProjectCreate) => projectsApi.create(data),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['projects'] }); onClose() },
+    onSuccess: onSaved,
   })
   const updateMutation = useMutation({
-    mutationFn: (data: ProjectForm) => projectsApi.update(project!.id, data),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['projects'] }); onClose() },
+    mutationFn: (data: ProjectUpdate) => projectsApi.update(project!.id, data),
+    onSuccess: onSaved,
   })
 
   const isPending = createMutation.isPending || updateMutation.isPending
 
+  const error = createMutation.error ?? updateMutation.error
   const onSubmit = (data: ProjectForm) => {
-    if (isEdit) updateMutation.mutate(data)
-    else createMutation.mutate(data as ProjectCreate)
+    const { client_id, ...values } = data
+    const details = {
+      ...values,
+      description: values.description?.trim() || null,
+      estimated_remaining_costs: values.estimated_remaining_costs || '0.00',
+      start_date: values.start_date || null,
+      end_date: values.end_date || null,
+    }
+    if (isEdit) updateMutation.mutate(details)
+    else createMutation.mutate({ client_id, ...details, currency: user?.default_currency })
   }
 
   return (
     <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg">
+      <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between px-6 py-4 border-b">
           <h3 className="font-semibold">{isEdit ? 'Edit Project' : 'New Project'}</h3>
           <button onClick={onClose} className="btn-ghost !p-1">✕</button>
@@ -86,13 +110,28 @@ function ProjectModal({ project, onClose }: { project?: Project; onClose: () => 
         <form onSubmit={handleSubmit(onSubmit)} className="p-6 space-y-4">
           <div>
             <label className="label">Client *</label>
-            <select {...register('client_id')} className="input">
-              <option value="">Select a client…</option>
-              {clients.map((c) => (
-                <option key={c.id} value={c.id}>{c.name}</option>
-              ))}
-            </select>
-            {errors.client_id && <p className="error-text">{errors.client_id.message}</p>}
+            {project ? (
+              <>
+                <input type="hidden" {...register('client_id')} />
+                <p className="text-sm text-slate-700">{project.client_name ?? 'Existing client'}</p>
+                <p className="text-xs text-slate-500">The client cannot be changed on an existing project.</p>
+              </>
+            ) : (
+              <>
+                <select {...register('client_id')} className="input" disabled={loadingClients || !!clientsError}>
+                  <option value="">{loadingClients ? 'Loading clients…' : 'Select a client…'}</option>
+                  {clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+                {errors.client_id && <p className="error-text">{errors.client_id.message}</p>}
+                {clientsError && <div role="alert" className="error-text">
+                  {getApiErrorMessage(clientsError, 'Could not load clients.')}{' '}
+                  <button type="button" className="underline" onClick={() => void retryClients()}>Try again</button>
+                </div>}
+                {!loadingClients && !clientsError && clients.length === 0 && <p className="text-sm text-slate-500">
+                  <Link to="/clients" className="text-brand-700 underline">Create a client first</Link> to add a project.
+                </p>}
+              </>
+            )}
           </div>
           <div>
             <label className="label">Project Name *</label>
@@ -106,15 +145,20 @@ function ProjectModal({ project, onClose }: { project?: Project; onClose: () => 
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="label">Contract Value *</label>
-              <input {...register('contract_value')} className="input" placeholder="50000" />
+              <input {...register('contract_value')} inputMode="decimal" className="input" placeholder="50000" />
               {errors.contract_value && <p className="error-text">{errors.contract_value.message}</p>}
             </div>
             <div>
               <label className="label">Currency</label>
-              <select {...register('currency')} className="input">
-                {['INR','USD','EUR','GBP'].map((c) => <option key={c}>{c}</option>)}
-              </select>
+              <p className="input bg-slate-50 text-slate-600">{project?.currency ?? user?.default_currency ?? 'INR'}</p>
+              <p className="text-xs text-slate-500 mt-1">{project ? 'Currency is fixed after creation.' : 'Your workspace currency.'}</p>
             </div>
+          </div>
+          <div>
+            <label className="label">Estimated remaining costs</label>
+            <input {...register('estimated_remaining_costs')} inputMode="decimal" className="input" placeholder="0.00" />
+            <p className="text-xs text-slate-500 mt-1">Future costs for the profit estimate; not money already spent.</p>
+            {errors.estimated_remaining_costs && <p className="error-text">{errors.estimated_remaining_costs.message}</p>}
           </div>
           <div>
             <label className="label">Status</label>
@@ -132,11 +176,13 @@ function ProjectModal({ project, onClose }: { project?: Project; onClose: () => 
             <div>
               <label className="label">End Date</label>
               <input {...register('end_date')} type="date" className="input" />
+              {errors.end_date && <p className="error-text">{errors.end_date.message}</p>}
             </div>
           </div>
+          {error && <p className="error-text" role="alert">{getApiErrorMessage(error, 'Could not save this project.')}</p>}
           <div className="flex gap-3 pt-2">
             <button type="button" onClick={onClose} className="btn-secondary flex-1">Cancel</button>
-            <button type="submit" disabled={isPending} className="btn-primary flex-1">
+            <button type="submit" disabled={isPending || (!isEdit && (loadingClients || !!clientsError || !clients.length))} className="btn-primary flex-1">
               {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
               {isEdit ? 'Save Changes' : 'Create Project'}
             </button>
@@ -153,7 +199,7 @@ export default function ProjectsPage() {
   const { user } = useAuth()
   const currency = user?.default_currency ?? 'INR'
 
-  const { data: projects = [], isLoading } = useQuery({
+  const { data: projects = [], isLoading, isError, error, refetch } = useQuery({
     queryKey: ['projects'],
     queryFn: () => projectsApi.list(),
   })
@@ -163,7 +209,7 @@ export default function ProjectsPage() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Projects</h1>
-          <p className="text-slate-500 text-sm mt-1">{projects.length} project{projects.length !== 1 ? 's' : ''}</p>
+          <p className="text-slate-500 text-sm mt-1">{isError ? 'Project list unavailable' : projects.length + (projects.length === 1 ? ' project' : ' projects')}</p>
         </div>
         <button onClick={() => { setEditProject(undefined); setModalOpen(true) }} className="btn-primary">
           <Plus className="h-4 w-4" /> New Project
@@ -172,6 +218,11 @@ export default function ProjectsPage() {
 
       {isLoading ? (
         <div className="flex justify-center py-16"><Loader2 className="h-8 w-8 animate-spin text-brand-600" /></div>
+      ) : isError ? (
+        <div className="card p-6" role="alert">
+          <p>{getApiErrorMessage(error, 'Could not load projects.')}</p>
+          <button type="button" className="btn-secondary mt-3" onClick={() => void refetch()}>Try again</button>
+        </div>
       ) : projects.length === 0 ? (
         <div className="card py-16 flex flex-col items-center text-slate-400 gap-3">
           <FolderKanban className="h-12 w-12 opacity-30" />
@@ -199,7 +250,7 @@ export default function ProjectsPage() {
               <div className="text-xs text-slate-400 shrink-0">
                 {formatDate(p.start_date)}
               </div>
-              <button onClick={() => { setEditProject(p); setModalOpen(true) }} className="btn-ghost !p-2">
+              <button onClick={() => { setEditProject(p); setModalOpen(true) }} aria-label={`Edit project ${p.name}`} className="btn-ghost !p-2">
                 ✎
               </button>
             </div>
@@ -215,28 +266,38 @@ export default function ProjectsPage() {
 // ── Project Detail Page ───────────────────────────────────────
 export function ProjectDetailPage() {
   const { user } = useAuth()
-  // Extract id from URL manually (no useParams to keep file self-contained)
-  const id = window.location.pathname.split('/').pop() ?? ''
+  const { id = '' } = useParams()
   const currency = user?.default_currency ?? 'INR'
 
-  const { data: project, isLoading } = useQuery({
+  const { data: project, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['projects', id, 'profitability'],
     queryFn: () => projectsApi.getProfitability(id),
     enabled: !!id,
   })
 
   if (isLoading) return <div className="flex justify-center py-16"><Loader2 className="h-8 w-8 animate-spin text-brand-600" /></div>
+  if (isError) return (
+    <div className="p-8" role="alert">
+      <p>{getApiErrorMessage(error, 'Could not load this project.')}</p>
+      <button type="button" className="btn-secondary mt-3" onClick={() => void refetch()}>Try again</button>
+    </div>
+  )
   if (!project) return <div className="p-8 text-slate-500">Project not found.</div>
 
-  const margin = parseFloat(project.profit_margin_percent ?? '0')
-  const isPositive = margin >= 0
+  const margin = project.estimated_profit_margin_percent
+  const isPositive = margin === null || Number(margin) >= 0
 
   const metrics = [
     { label: 'Contract Value', value: project.contract_value, color: 'text-slate-900' },
     { label: 'Total Invoiced', value: project.total_invoiced, color: 'text-brand-700' },
     { label: 'Total Received', value: project.total_received, color: 'text-green-700' },
-    { label: 'Costs Incurred', value: project.total_costs_incurred, color: 'text-orange-600' },
-    { label: 'Costs Paid', value: project.total_costs_paid, color: 'text-orange-700' },
+    { label: 'Costs Incurred', value: project.costs_incurred, color: 'text-orange-600' },
+    { label: 'Costs Paid', value: project.costs_paid, color: 'text-orange-700' },
+    { label: 'Outstanding Invoices', value: project.outstanding_invoices, color: 'text-slate-900' },
+    ...(project.disputed_balance && Number(project.disputed_balance) > 0
+      ? [{ label: 'Disputed Balance', value: project.disputed_balance, color: 'text-amber-700' }] : []),
+    { label: 'Estimated Remaining Costs', value: project.estimated_remaining_costs, color: 'text-slate-900' },
+    { label: 'Estimated Profit', value: project.estimated_total_profit, color: 'text-slate-900' },
     { label: 'Net Cash Flow', value: project.net_cash_flow, color: parseFloat(project.net_cash_flow) >= 0 ? 'text-green-700' : 'text-red-600' },
   ]
 
@@ -259,9 +320,9 @@ export function ProjectDetailPage() {
       <div className={`card p-6 flex items-center gap-4 ${isPositive ? 'border-green-200' : 'border-red-200'}`}>
         {isPositive ? <TrendingUp className="h-8 w-8 text-green-600" /> : <TrendingDown className="h-8 w-8 text-red-600" />}
         <div>
-          <p className="text-sm text-slate-500">Profit Margin</p>
+          <p className="text-sm text-slate-500">Estimated Profit Margin</p>
           <p className={`text-3xl font-bold ${isPositive ? 'text-green-600' : 'text-red-600'}`}>
-            {margin.toFixed(2)}%
+            {margin === null ? 'Not available' : margin + '%'}
           </p>
         </div>
       </div>

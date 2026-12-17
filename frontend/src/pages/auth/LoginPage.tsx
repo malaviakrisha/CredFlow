@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { Link, Navigate } from 'react-router-dom'
 import { TrendingUp, Loader2 } from 'lucide-react'
 import { useAuth } from '@/hooks/useAuth'
-import axios from 'axios'
+import { getApiErrorMessage } from '@/api/client'
 
 const loginSchema = z.object({
   email: z.string().email('Invalid email address'),
@@ -32,10 +32,7 @@ export default function LoginPage() {
     try {
       await loginAsync(data)
     } catch (err) {
-      const msg = axios.isAxiosError(err)
-        ? err.response?.data?.error?.message ?? err.response?.data?.detail ?? 'Login failed'
-        : 'Login failed'
-      setError('root', { message: msg })
+      setError('root', { message: getApiErrorMessage(err, 'Login failed. Please try again.') })
     }
   }
 

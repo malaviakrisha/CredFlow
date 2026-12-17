@@ -6,13 +6,14 @@ import { z } from 'zod'
 import { Plus, Search, Archive, ArchiveRestore, Edit2, Loader2, Users } from 'lucide-react'
 import { clientsApi } from '@/api/clients'
 import type { Client, ClientCreate } from '@/types'
-import { formatDate } from '@/utils/format'
+import { formatCurrency, formatDate } from '@/utils/format'
+import { getApiErrorMessage } from '@/api/client'
 
 // ─── Schema ──────────────────────────────────────────────────
 const clientSchema = z.object({
-  name: z.string().min(1, 'Client name is required'),
-  contact_email: z.string().email('Invalid email').or(z.literal('')).optional(),
-  contact_phone: z.string().optional(),
+  name: z.string().trim().min(1, 'Client name is required').max(150),
+  email: z.string().trim().email('Invalid email').or(z.literal('')).optional(),
+  phone: z.string().trim().max(50).optional(),
   billing_address: z.string().optional(),
 })
 type ClientForm = z.infer<typeof clientSchema>
@@ -32,8 +33,8 @@ function ClientModal({
     resolver: zodResolver(clientSchema),
     defaultValues: {
       name: client?.name ?? '',
-      contact_email: client?.contact_email ?? '',
-      contact_phone: client?.contact_phone ?? '',
+      email: client?.email ?? '',
+      phone: client?.phone ?? '',
       billing_address: client?.billing_address ?? '',
     },
   })
@@ -43,18 +44,22 @@ function ClientModal({
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['clients'] }); onClose() },
   })
   const updateMutation = useMutation({
-    mutationFn: (data: ClientForm) => clientsApi.update(client!.id, data),
+    mutationFn: (data: ClientCreate) => clientsApi.update(client!.id, data),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['clients'] }); onClose() },
   })
 
   const isPending = createMutation.isPending || updateMutation.isPending
-  const apiError =
-    (createMutation.error as Error | null)?.message ??
-    (updateMutation.error as Error | null)?.message
+  const error = createMutation.error ?? updateMutation.error
 
   const onSubmit = (data: ClientForm) => {
-    if (isEdit) updateMutation.mutate(data)
-    else createMutation.mutate(data as ClientCreate)
+    const payload: ClientCreate = {
+      name: data.name,
+      email: data.email || null,
+      phone: data.phone || null,
+      billing_address: data.billing_address?.trim() || null,
+    }
+    if (isEdit) updateMutation.mutate(payload)
+    else createMutation.mutate(payload)
   }
 
   return (
@@ -72,18 +77,18 @@ function ClientModal({
           </div>
           <div>
             <label className="label">Contact Email</label>
-            <input {...register('contact_email')} type="email" className="input" placeholder="contact@acme.com" />
-            {errors.contact_email && <p className="error-text">{errors.contact_email.message}</p>}
+            <input {...register('email')} type="email" className="input" placeholder="contact@acme.com" />
+            {errors.email && <p className="error-text">{errors.email.message}</p>}
           </div>
           <div>
             <label className="label">Contact Phone</label>
-            <input {...register('contact_phone')} className="input" placeholder="+91 98765 43210" />
+            <input {...register('phone')} className="input" placeholder="+91 98765 43210" />
           </div>
           <div>
             <label className="label">Billing Address</label>
             <textarea {...register('billing_address')} className="input" rows={3} placeholder="123 Main St, Mumbai 400001" />
           </div>
-          {apiError && <p className="error-text">{apiError}</p>}
+          {error && <p className="error-text" role="alert">{getApiErrorMessage(error, 'Could not save the client.')}</p>}
           <div className="flex gap-3 pt-2">
             <button type="button" onClick={onClose} className="btn-secondary flex-1">Cancel</button>
             <button type="submit" disabled={isPending} className="btn-primary flex-1">
@@ -105,7 +110,7 @@ export default function ClientsPage() {
   const [editClient, setEditClient] = useState<Client | undefined>()
   const qc = useQueryClient()
 
-  const { data: clients = [], isLoading } = useQuery({
+  const { data: clients = [], isLoading, isError, error, refetch } = useQuery({
     queryKey: ['clients', { showArchived }],
     queryFn: () => clientsApi.list(showArchived),
   })
@@ -118,7 +123,7 @@ export default function ClientsPage() {
 
   const filtered = clients.filter((c) =>
     c.name.toLowerCase().includes(search.toLowerCase()) ||
-    c.contact_email?.toLowerCase().includes(search.toLowerCase()),
+    c.email?.toLowerCase().includes(search.toLowerCase()),
   )
 
   const openCreate = () => { setEditClient(undefined); setModalOpen(true) }
@@ -130,7 +135,7 @@ export default function ClientsPage() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Clients</h1>
-          <p className="text-slate-500 text-sm mt-1">{clients.length} client{clients.length !== 1 ? 's' : ''}</p>
+          <p className="text-slate-500 text-sm mt-1">{isError ? 'Client list unavailable' : clients.length + (clients.length === 1 ? ' client' : ' clients')}</p>
         </div>
         <button onClick={openCreate} className="btn-primary">
           <Plus className="h-4 w-4" /> New Client
@@ -157,10 +162,16 @@ export default function ClientsPage() {
         </button>
       </div>
 
+      {archiveMutation.error && <p role="alert" className="error-text">{getApiErrorMessage(archiveMutation.error, 'Could not update the client.')}</p>}
       {/* List */}
       {isLoading ? (
         <div className="flex justify-center py-16">
           <Loader2 className="h-8 w-8 animate-spin text-brand-600" />
+        </div>
+      ) : isError ? (
+        <div className="card p-6" role="alert">
+          <p>{getApiErrorMessage(error, 'Could not load clients.')}</p>
+          <button type="button" className="btn-secondary mt-3" onClick={() => void refetch()}>Try again</button>
         </div>
       ) : filtered.length === 0 ? (
         <div className="card py-16 flex flex-col items-center text-slate-400 gap-3">
@@ -184,13 +195,16 @@ export default function ClientsPage() {
                     <span className="badge-slate text-xs">Archived</span>
                   )}
                 </div>
-                <p className="text-xs text-slate-500">{c.contact_email ?? '—'}</p>
+                <p className="text-xs text-slate-500">{[c.email, c.phone].filter(Boolean).join(' · ') || '—'}</p>
               </div>
               <div className="text-xs text-slate-400 shrink-0">
-                Added {formatDate(c.created_at)}
+                <p>Added {formatDate(c.created_at)}</p>
+                {c.currency && <p className="text-slate-700">Outstanding: {formatCurrency(c.outstanding_balance, c.currency)}</p>}
+                {c.currency && c.disputed_balance && Number(c.disputed_balance) > 0 &&
+                  <p className="text-amber-700">Disputed: {formatCurrency(c.disputed_balance, c.currency)}</p>}
               </div>
               <div className="flex items-center gap-1 shrink-0">
-                <button onClick={() => openEdit(c)} className="btn-ghost !p-2">
+                <button onClick={() => openEdit(c)} aria-label={`Edit client ${c.name}`} className="btn-ghost !p-2">
                   <Edit2 className="h-4 w-4" />
                 </button>
                 <button

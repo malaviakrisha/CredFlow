@@ -7,6 +7,7 @@ Generate Forecast & Risk Insights -> Full Dashboard Reconciliation.
 """
 
 import io
+import fitz
 import uuid
 from datetime import date, timedelta
 from decimal import Decimal
@@ -76,7 +77,10 @@ def test_primary_user_journey_e2e():
     # =========================================================================
     # Step 3: Upload Financial Document (PDF)
     # =========================================================================
-    fake_pdf = b"%PDF-1.4\n1 0 obj\n<<\n/Type /Catalog\n>>\nendobj\ntrailer\n<<\n/Root 1 0 R\n>>\n%%EOF"
+    with fitz.open() as document:
+        page = document.new_page()
+        page.insert_text((64, 64), "Synthetic invoice fixture\nInvoice No: TEST-001\nTotal Amount: INR 60000.00")
+        fake_pdf = document.tobytes()
     upload_res = client.post(
         "/api/v1/documents/upload",
         files={"file": (f"invoice_{suffix}.pdf", io.BytesIO(fake_pdf), "application/pdf")},
@@ -146,7 +150,10 @@ def test_primary_user_journey_e2e():
             "client_id": client_id,
             "amount": "30000.00",
             "payment_date": today.isoformat(),
+            "payment_method": "bank_transfer",
+            "reference_number": f"TXN-E2E-{suffix}",
             "idempotency_key": idempotency_key,
+            "allocations": [{"invoice_id": invoice_id, "allocated_amount": "30000.00"}],
         },
     )
     assert dup_pay.status_code == 201
@@ -186,7 +193,7 @@ def test_primary_user_journey_e2e():
     forecast_res = client.get("/api/v1/analytics/forecast")
     assert forecast_res.status_code == 200
     assert forecast_res.json()["has_sufficient_data"] is False
-    assert forecast_res.json()["history_months_used"] == 1
+    assert forecast_res.json()["history_months_used"] == 0
 
     insights_res = client.get("/api/v1/analytics/insights")
     assert insights_res.status_code == 200

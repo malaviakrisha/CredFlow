@@ -35,32 +35,36 @@ export function formatCurrency(
   return `${symbol}${formatted}`
 }
 
-/**
- * Format an ISO date string for display (e.g. "2024-03-15" → "15 Mar 2024")
- */
-export function formatDate(iso: string | null | undefined): string {
-  if (!iso) return '—'
-  try {
-    const d = new Date(iso)
-    return d.toLocaleDateString('en-IN', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-    })
-  } catch {
-    return iso
-  }
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/
+const DAY_MS = 86_400_000
+
+/** Calendar date on this device, not the date of its current UTC instant. */
+export function localDateInputValue(now = new Date()): string {
+  return [
+    String(now.getFullYear()).padStart(4, '0'),
+    String(now.getMonth() + 1).padStart(2, '0'),
+    String(now.getDate()).padStart(2, '0'),
+  ].join('-')
 }
 
-/**
- * Returns relative date label (e.g. "3 days ago", "in 2 days")
- */
+/** Date-only values are labels and must not shift in another time zone. */
+export function formatDate(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  const dateOnly = DATE_ONLY.test(iso)
+  const d = new Date(iso)
+  if (!Number.isFinite(d.getTime())) return '—'
+  return d.toLocaleDateString('en-IN', {
+    day: '2-digit', month: 'short', year: 'numeric',
+    ...(dateOnly ? { timeZone: 'UTC' } : {}),
+  })
+}
+
 export function formatRelativeDate(iso: string | null | undefined): string {
   if (!iso) return '—'
-  const now = Date.now()
-  const then = new Date(iso).getTime()
-  const diffDays = Math.round((then - now) / 86_400_000)
-
+  const d = new Date(iso)
+  if (!Number.isFinite(d.getTime())) return '—'
+  const then = DATE_ONLY.test(iso) ? iso : localDateInputValue(d)
+  const diffDays = Math.round((Date.parse(then) - Date.parse(localDateInputValue())) / DAY_MS)
   if (diffDays === 0) return 'Today'
   if (diffDays === 1) return 'Tomorrow'
   if (diffDays === -1) return 'Yesterday'

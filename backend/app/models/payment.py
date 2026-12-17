@@ -39,7 +39,7 @@ class Payment(Base, UUIDMixin):
     reference_number: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     currency: Mapped[str] = mapped_column(String(3), default="INR", nullable=False)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    idempotency_key: Mapped[Optional[str]] = mapped_column(String(100), unique=True, nullable=True)
+    idempotency_key: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     is_reversed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     reversed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -59,6 +59,7 @@ class Payment(Base, UUIDMixin):
 
     __table_args__ = (
         CheckConstraint("amount > 0", name="chk_payment_amount_positive"),
+        UniqueConstraint("user_id", "idempotency_key", name="uq_payment_user_idempotency"),
     )
 
 
