@@ -101,11 +101,13 @@ class ExpenseService:
                 )
                 db.add(alloc)
 
+        # Build the response in the write transaction. If a read fails, the
+        # request's session can roll back the expense and its allocations.
+        db.flush()
+        result = ExpenseService.get_expense_detail(db, user_id, expense.id)
         if commit:
             db.commit()
-        else:
-            db.flush()
-        return ExpenseService.get_expense_detail(db, user_id, expense.id)
+        return result
 
     @staticmethod
     def get_expense_or_404(db: Session, user_id: UUID, expense_id: UUID) -> Expense:
@@ -409,9 +411,13 @@ class ExpenseService:
         else:
             expense.status = ExpenseStatus.PARTIALLY_PAID
 
-        db.commit()
+        # Keep the payment and status change pending until the response is
+        # built. A failed insert or follow-up read must not look like a save.
+        db.flush()
         db.refresh(payment)
-        return ExpenseService.payment_out(payment)
+        result = ExpenseService.payment_out(payment)
+        db.commit()
+        return result
 
     @staticmethod
     def payment_out(payment: ExpensePayment) -> ExpensePaymentOut:

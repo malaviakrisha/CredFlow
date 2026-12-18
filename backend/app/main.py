@@ -1,13 +1,19 @@
 """FastAPI application factory and main entrypoint."""
 
+import logging
 from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
+from sqlalchemy.exc import ProgrammingError
 
 from app.core.config import settings
 from app.api.v1.router import api_router
+
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -51,6 +57,26 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
                     for error in exc.errors()
                 ],
             }
+        },
+    )
+
+
+@app.exception_handler(ProgrammingError)
+async def handle_database_schema_error(request: Request, exc: ProgrammingError):
+    sqlstate = getattr(exc.orig, "sqlstate", None)
+    if sqlstate not in {"42703", "42P01"}:  # undefined column / undefined table
+        raise exc
+
+    # Don't return SQL, database identifiers, or submitted values to the client.
+    route = getattr(request.scope.get("route"), "path", "unknown")
+    logger.error("Database schema mismatch (SQLSTATE %s) for %s %s", sqlstate, request.method, route)
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={
+            "error": {
+                "code": "DATABASE_SCHEMA_MISMATCH",
+                "message": "CredFlow's database is not ready for this app version. Contact your administrator before retrying.",
+            },
         },
     )
 
